@@ -8,6 +8,31 @@ The kit is pre-1.0: minor bumps may include incompatible changes when the cost o
 
 Next probable: a controlled with-vs-without-Kairos benchmark on time-shaped reasoning tasks to upgrade the paper's "constitutive" claim from architectural assertion to measured outcome.
 
+## [0.14.3] - 2026-12-10 (Layer 5 reads only what it should)
+
+A review of the three MCP servers and the obligations hook. Layer 5 now reads
+less and says more: one memory namespace, no private task areas, no titles in
+the injected line, and a visible "could not read" where there used to be
+silence. Server versions bump to 1.2.2.
+
+### Changed
+- **Layer 5 reads memories from one namespace only.** `KAIROS_MEMORY_NAMESPACE` (config `memory_namespace`), falling back to `MNEMOS_NAMESPACE`. With neither set, no memory content is read and `expiring_memories` carries `withheld: true` and a note (also a `highlights` line); a `self:*` namespace is never read. A store without a `namespace` column is read as before. **Callers that rely on expiring memories must set one of the two variables** (or the config key) in the environment of the MCP server and of the hook.
+- **Private task areas and memory projects.** `KAIROS_PRIVATE_AREAS` (config `private_areas`, comma-separated globs, default `private-*`) removes matching areas from every list and count, from `highlights`, from the known-areas text of an unknown-area error and from area matching. `KAIROS_PRIVATE_PROJECTS` (config `private_projects`, default empty) does the same for memory projects.
+- **`temporal_obligations_for(area)` matches whole parts.** An area is an exact name or a run of whole hyphen-separated parts of one (`work`, `site` and `work-site` select `work-site-a`); a fragment such as `w` or `si` no longer selects anything. The echoed area is capped at 64 characters, and the result carries `highlights` like the full query.
+- **The `[obligations]` line carries counts and dates only.** `next:` names when (`today`, `in 3d`, `2d overdue`), never a task title or area. The Grok and Codex adapters forward the line unchanged, so the same holds there.
+- **`temporal_staleness_audit` always runs inference.** The more volatile of the given and the inferred domain decides (`domain_source: "explicit+inferred"` when inference raised it), so `domain="general"` no longer makes a CVE question ageless; an unrecognised domain falls back to inference (`domain_note`). The echoed topic is capped at 200 characters (`topic_truncated`).
+- **`gap_distribution` measures idle time.** Overlapping sessions (parallel transcripts) are merged before gaps are taken.
+
+### Fixed
+- **Read-only had side effects.** The task and memory databases are opened through an escaped `file:` URI with `mode=ro`, a 0.25 s busy timeout and never created. A WAL database without a `-wal` file is opened `immutable`, so no `-wal`/`-shm` files appear beside it; a WAL database whose writer is live is read through the normal shared-memory protocol for correct reads (that writer's side files are used, SQLite creates a `-shm` only if the writer left none). Paths are resolved again on every call instead of once at import.
+- **An unreadable source looked like "nothing due".** A missing, empty, locked, unreadable or wrong-schema database now gives `available: false` with `reason` and `error`, and a `could not read the task|memory database (<reason>)` line in `highlights`. The hook prints `[obligations] unavailable: could not read tasks (<reason>)` instead of nothing (and the memory equivalent when the prompt looks ahead).
+- **A `due_date` with a time** (`2026-12-10T15:00`) was never due today; dates are now compared by their calendar day. A `valid_until` with a UTC offset is converted to the local date before bucketing.
+- **Standalone servers no longer import from the working directory.** `temporal_lib.py` and `keywords.py` are loaded by file path from the sibling `hooks/`, an absolute `CLAUDE_KIT_HOOKS_DIR`, or `~/.claude/hooks`; an unset `CLAUDE_KIT_HOOKS_DIR` used to become the current directory.
+- **The request loop of all three servers** (one shared copy) answers invalid JSON with `-32700` and a batch array or bare value with `-32600` (id null) instead of silence, refuses a line over 1 MiB and drains it, treats invalid UTF-8, too-deep nesting and oversized integers as parse errors, treats a `_meta` that is not an object as the legacy case and a `protocolVersion` that is not a string as unsupported, refuses ids that are not strings or numbers, and no longer stops on any of them.
+- **Layer 4 dropped a whole transcript after one bad line.** Each line is parsed on its own: an unparseable or naive timestamp, a non-object message or a `sessionId` that is not a string skips that line only. Prompts dated in the future are ignored. The docstring, tool description and README now say what counts as a prompt (user-role text events, including what the harness writes in the user's name).
+- **A training cutoff in the future** read as zero days since cutoff. It now gives `risk: "unknown"`, a negative `days_since_cutoff` and a `cutoff_warning`, and the `[staleness]` line says the cutoff needs checking.
+- Tests: `test_config` no longer fails when `CLAUDE_KIT_STATE_DIR` is set in the caller's environment, and the `gap=40s` scenario assertion tolerates a slow machine. Example data in the README and test fixtures is invented.
+
 ## [0.14.2] - 2026-11-10 (the layers count what they claim to count)
 
 A code review of the three MCP servers found each one answering a slightly
@@ -34,7 +59,7 @@ Known and left open: the bare keyword `model` still maps a car model or a data m
 
 ### Fixed
 - **`templates/settings.json` and the hook docstrings said `"timeout": 2000` / `3000`.** Claude Code reads a hook
-  `timeout` in SECONDS (measured 2026-10-06; the live Epsilon settings were corrected then, the shipped template and
+  `timeout` in SECONDS (measured 2026-10-06; the author's live settings were corrected then, the shipped template and
   the docstrings in `hooks/temporal-state.py`, `future-state.py`, `staleness-state.py` and `time.sh` were not), so a
   copied template gave each hook about 33 minutes where 2 seconds was meant. Now 2 and 3. Mikael 2026-10-12.
 

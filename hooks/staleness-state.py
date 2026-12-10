@@ -12,7 +12,8 @@ model reads without having to act, instead of routing it to a tool.
 The gate is keyword AND risk. The line renders only when (a) the prompt
 mentions a time-volatile topic (the R7 trigger set, word-boundary matched)
 and (b) the audit grades that topic medium or high risk for the current
-distance past training cutoff. Low-risk matches stay silent, so fresh
+distance past training cutoff (a configured cutoff in the future is named
+in the line as a misconfiguration instead). Low-risk matches stay silent, so fresh
 domains cost nothing. Keyword false positives are harmless here: the line
 orients, it does not command.
 
@@ -73,6 +74,8 @@ def load_staleness_module():
 
 def render(keyword: str, verdict: dict) -> str | None:
     """One orienting line for medium/high risk, None (silence) for low."""
+    if verdict.get("cutoff_warning"):
+        return f"[staleness] '{keyword}' risk=unknown: CLAUDE_TRAINING_CUTOFF is in the future, check it"
     if verdict.get("risk") not in ("medium", "high"):
         return None
     days = verdict.get("days_since_cutoff")

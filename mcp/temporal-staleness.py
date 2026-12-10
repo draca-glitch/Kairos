@@ -13,13 +13,18 @@ under-trusts in domains where 4 months is nothing (mathematics, classics,
 historical events).
 
 Tool: temporal_staleness_audit
-  topic:  the subject the answer would address (free text)
-  domain: optional category. If omitted, returns analysis for the most
-          conservative reasonable interpretation.
+  topic:  the subject the answer would address (free text; echoed back
+          capped at 200 characters)
+  domain: optional category. Inference from the topic always runs as well:
+          the more volatile of the two decides (domain_source
+          "explicit+inferred" when inference raised it), so "general" does
+          not make a CVE question ageless. An unrecognised domain falls back
+          to inference (domain_note says so).
 
 Returns:
-  risk:               low | medium | high
-  days_since_cutoff:  integer
+  risk:               low | medium | high, or unknown when the configured
+                      cutoff lies in the future (cutoff_warning then says so)
+  days_since_cutoff:  integer, negative for a cutoff in the future
   cutoff_source:      env | assumed-default (CLAUDE_TRAINING_CUTOFF unset or
                       unreadable; cutoff_note then says the date is a guess)
   half_life_days:     domain volatility in days (null for ageless domains)
@@ -27,9 +32,9 @@ Returns:
   suggestion:         proceed | qualify | web_search
 
 Domain inference matches keywords as whole words ("api" does not fire inside
-"therapist"). A topic whose domain is unknown is never graded above
-medium / qualify: with no volatility class there is no basis for demanding
-a search.
+"therapist"). A topic with no recognisable domain (none given or
+recognised, none inferred) is graded at most medium / qualify: with no
+volatility class there is no basis for demanding a search.
 
 Pure stdlib. Newline-delimited JSON-RPC 2.0 over stdin/stdout.
 
@@ -41,6 +46,7 @@ Registration in ~/.claude.json (mcpServers):
     }
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -49,28 +55,40 @@ from datetime import date, datetime
 from pathlib import Path
 
 
-def _import_keyword_map():
-    """Reuse hooks/keywords.KEYWORD_TO_DOMAIN when reachable.
-
-    Falls through to the inline copy below if the hooks/ directory is not
-    on disk in any expected location (standalone MCP distribution).
-    """
-    here = Path(__file__).resolve().parent
-    candidates = [
-        here.parent / "hooks",
-        Path.home() / ".claude" / "hooks",
-        Path(os.environ.get("CLAUDE_KIT_HOOKS_DIR", "")),
-    ]
-    for c in candidates:
-        if c and (c / "keywords.py").exists():
-            if str(c) not in sys.path:
-                sys.path.insert(0, str(c))
-            try:
-                from keywords import KEYWORD_TO_DOMAIN as _shared
-                return _shared
-            except Exception:
-                continue
+def _load_hook_module(name: str):
+    """hooks/<name>.py from the sibling hooks dir, CLAUDE_KIT_HOOKS_DIR or
+    ~/.claude/hooks, loaded by file path. sys.path is never searched, so a
+    file of the same name in the working directory cannot stand in for it."""
+    dirs = [Path(__file__).resolve().parent.parent / "hooks"]
+    configured = os.environ.get("CLAUDE_KIT_HOOKS_DIR", "").strip()
+    if configured:
+        dirs.append(Path(configured).expanduser())
+    dirs.append(Path.home() / ".claude" / "hooks")
+    for d in dirs:
+        if not d.is_absolute():
+            continue
+        path = d / f"{name}.py"
+        if not path.is_file():
+            continue
+        loaded = sys.modules.get(name)
+        loaded_file = getattr(loaded, "__file__", None)
+        if loaded_file and Path(loaded_file).resolve() == path.resolve():
+            return loaded
+        try:
+            spec = importlib.util.spec_from_file_location(f"_kairos_{name}", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+        except Exception:
+            continue
     return None
+
+
+def _import_keyword_map():
+    """Reuse hooks/keywords.KEYWORD_TO_DOMAIN when reachable; the inline copy
+    below serves a standalone MCP distribution."""
+    mod = _load_hook_module("keywords")
+    return getattr(mod, "KEYWORD_TO_DOMAIN", None) if mod is not None else None
 
 
 _SHARED_KEYWORD_MAP = _import_keyword_map()
@@ -221,12 +239,39 @@ def infer_domain_from_topic(topic: str) -> str:
 
 
 def days_since_cutoff() -> int:
-    today = date.today()
-    return max(0, (today - CUTOFF_DATE).days)
+    """Days from the training cutoff to today; negative when the configured
+    cutoff lies in the future (a misconfiguration, reported by assess)."""
+    return (date.today() - CUTOFF_DATE).days
+
+
+TOPIC_ECHO_CHARS = 200
+
+
+def _acuity(dom: str) -> float:
+    hl = DOMAIN_HALF_LIFE.get(dom)
+    return float("inf") if hl is None else float(hl)
+
+
+def _choose_domain(topic: str, domain_in) -> tuple[str, str, str | None]:
+    """(domain, domain_source, note). Inference always runs: an explicit
+    domain is kept unless the topic's own words name a more volatile one
+    ("general" does not make a CVE question ageless), and an explicit domain
+    that is not recognised falls back to inference."""
+    explicit = normalize_domain(domain_in) if isinstance(domain_in, str) else ""
+    inferred = infer_domain_from_topic(topic)
+    note = None
+    if explicit and explicit not in DOMAIN_HALF_LIFE:
+        note = f"unrecognised domain '{explicit[:40]}', inferred from the topic instead"
+        explicit = ""
+    if explicit:
+        if inferred and _acuity(inferred) < _acuity(explicit):
+            return inferred, "explicit+inferred", note
+        return explicit, "explicit", note
+    return inferred, "inferred-or-default", note
 
 
 def assess(topic: str, domain_in: str | None) -> dict:
-    domain = normalize_domain(domain_in) or infer_domain_from_topic(topic)
+    domain, domain_source, domain_note = _choose_domain(topic, domain_in)
     days = days_since_cutoff()
 
     known_domain = True
@@ -234,13 +279,17 @@ def assess(topic: str, domain_in: str | None) -> dict:
         domain = "general-unknown"
         half_life = UNKNOWN_HALF_LIFE
         known_domain = False
-    elif domain in DOMAIN_HALF_LIFE:
-        half_life = DOMAIN_HALF_LIFE[domain]
     else:
-        half_life = UNKNOWN_HALF_LIFE
-        known_domain = False
+        half_life = DOMAIN_HALF_LIFE[domain]
 
-    if half_life is None:
+    if days < 0:
+        risk = "unknown"
+        suggestion = "qualify"
+        rationale = (
+            f"The configured training cutoff {CUTOFF_DATE.isoformat()} is {-days}d in the "
+            f"future, so staleness cannot be judged; qualify time-sensitive claims."
+        )
+    elif half_life is None:
         risk = "low"
         rationale = f"Domain '{domain}' is ageless: training cutoff does not materially affect this answer."
         suggestion = "proceed"
@@ -280,9 +329,9 @@ def assess(topic: str, domain_in: str | None) -> dict:
             )
 
     verdict = {
-        "topic": topic,
+        "topic": topic[:TOPIC_ECHO_CHARS],
         "domain": domain,
-        "domain_source": "explicit" if domain_in else "inferred-or-default",
+        "domain_source": domain_source,
         "days_since_cutoff": days,
         "cutoff_date": CUTOFF_DATE.isoformat(),
         "cutoff_source": "assumed-default" if CUTOFF_ASSUMED else "env",
@@ -291,6 +340,15 @@ def assess(topic: str, domain_in: str | None) -> dict:
         "rationale": rationale,
         "suggestion": suggestion,
     }
+    if len(topic) > TOPIC_ECHO_CHARS:
+        verdict["topic_truncated"] = True
+    if domain_note:
+        verdict["domain_note"] = domain_note
+    if days < 0:
+        verdict["cutoff_warning"] = (
+            f"CLAUDE_TRAINING_CUTOFF ({CUTOFF_DATE.isoformat()}) is in the future; "
+            f"set it to the model's real training cutoff."
+        )
     if CUTOFF_ASSUMED:
         verdict["cutoff_note"] = (
             f"CLAUDE_TRAINING_CUTOFF is not set to a YYYY-MM-DD date, so {CUTOFF_DATE.isoformat()} "
@@ -301,11 +359,11 @@ def assess(topic: str, domain_in: str | None) -> dict:
 
 
 def tool_temporal_staleness_audit(args: dict) -> dict:
-    topic = (args.get("topic") or "").strip()
+    raw = args.get("topic")
+    topic = raw.strip() if isinstance(raw, str) else ""
     if not topic:
-        return {"error": "topic is required"}
-    domain = args.get("domain")
-    return assess(topic, domain)
+        return {"error": "topic is required (a string)"}
+    return assess(topic, args.get("domain"))
 
 
 # --- MCP protocol ---
@@ -320,8 +378,10 @@ TOOL_DEFINITIONS = [
             "cutoff, domain half-life, rationale, and a procedural suggestion (proceed / qualify / "
             "web_search). Domains are categorized by volatility: news/sports are 7-day half-life, "
             "security/CVE 30-day, tech/software 90-day, medical/legal 180-day, math/history are "
-            "ageless. If domain is omitted, the tool infers one from whole-word keywords in the "
-            "topic text; a topic with no recognisable domain is graded at most medium / qualify. "
+            "ageless. The tool also infers a domain from whole-word keywords in the topic text and "
+            "uses the more volatile of the given and the inferred one; an unrecognised domain "
+            "falls back to inference. A topic with no recognisable domain is graded at most "
+            "medium / qualify. A cutoff in the future gives risk 'unknown' with a cutoff_warning. "
             "cutoff_source says whether the cutoff date was configured (env) or is an assumed "
             "default; when assumed, cutoff_note is present and days_since_cutoff is a guess."
         ),
@@ -341,6 +401,9 @@ TOOL_DEFINITIONS = [
         },
     }
 ]
+
+
+TOOLS = {"temporal_staleness_audit": tool_temporal_staleness_audit}
 
 
 # --- MCP protocol support -------------------------------------------------
@@ -369,6 +432,8 @@ SUPPORTED_VERSIONS = KNOWN_VERSIONS
 
 
 def _is_dated_revision(version):
+    if not isinstance(version, str):
+        return False
     parts = version.split("-")
     return (
         len(version) == 10
@@ -387,19 +452,27 @@ def protocol_supported(version):
     for. Anything newer than PROTOCOL_MODERN is still refused: we cannot know
     what it changed, and -32022 with the known list lets the client downgrade
     to something we do understand. ISO dates sort chronologically as strings.
+    A value that is not a string is never supported.
     """
-    return bool(version) and _is_dated_revision(version) and (
+    return _is_dated_revision(version) and (
         PROTOCOL_LEGACY <= version <= PROTOCOL_MODERN
     )
 
 
 SERVER_NAME = "temporal-staleness"
-SERVER_VERSION = "1.2.1"
+SERVER_VERSION = "1.2.2"
 SERVER_INSTRUCTIONS = "Audit whether time-volatile claims in context may be stale relative to the assistant's training cutoff."
 META_PROTOCOL = "io.modelcontextprotocol/protocolVersion"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 CACHE_TTL_MS = 3600000
 ERR_UNSUPPORTED_PROTOCOL = -32022  # renumbered from -32004 in 2026-07-28
+ERR_PARSE = -32700
+ERR_INVALID_REQUEST = -32600
+ERR_METHOD_NOT_FOUND = -32601
+ERR_INTERNAL = -32603
+# One request per line; a longer line is drained and refused, never buffered.
+MAX_LINE_BYTES = 1 << 20
+ECHO_CHARS = 100
 
 
 def _server_info():
@@ -410,9 +483,18 @@ def _requested_version(params):
     """The protocol version a modern client declares on this request.
 
     None means the client declared nothing at all, which is the legacy era --
-    never a mismatch, or we would reject every 2024-11-05 request.
+    never a mismatch, or we would reject every 2024-11-05 request. A `_meta`
+    that is not an object declares nothing.
     """
-    return ((params or {}).get("_meta") or {}).get(META_PROTOCOL)
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if not isinstance(meta, dict):
+        return None
+    return meta.get(META_PROTOCOL)
+
+
+def _echo(value):
+    """A client-supplied value safe to send back: short strings only."""
+    return value[:ECHO_CHARS] if isinstance(value, str) else None
 
 
 def _result(body):
@@ -437,28 +519,41 @@ def _unsupported_version(id_, requested):
         "error": {
             "code": ERR_UNSUPPORTED_PROTOCOL,
             "message": "Unsupported protocol version",
-            "data": {"supported": SUPPORTED_VERSIONS, "requested": requested},
+            "data": {"supported": SUPPORTED_VERSIONS, "requested": _echo(requested)},
         },
     }
 
 
+def _error(id_, code, message):
+    return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
+
+
 def _read_msg():
-    """Next JSON-RPC message, or None at end of input. A blank line, invalid
-    JSON or a payload that is not an object is skipped: only EOF ends the
-    server, since one stray line must not take the tools away mid-session."""
+    """Next (message, error) pair; (None, None) at end of input.
+
+    Blank lines are skipped. A line that is not valid UTF-8 JSON, is longer
+    than MAX_LINE_BYTES, or is not a single JSON object (a batch array, a
+    bare value) yields an error to answer with id null. Only EOF ends the
+    server, since one stray line must not take the tools away mid-session.
+    """
+    stdin = sys.stdin.buffer
     while True:
-        line = sys.stdin.readline()
+        line = stdin.readline(MAX_LINE_BYTES + 1)
         if not line:
-            return None
-        line = line.strip()
-        if not line:
+            return None, None
+        if len(line) > MAX_LINE_BYTES:
+            while line and not line.endswith(b"\n"):
+                line = stdin.readline(MAX_LINE_BYTES + 1)
+            return None, (ERR_INVALID_REQUEST, f"request longer than {MAX_LINE_BYTES} bytes")
+        if not line.strip():
             continue
         try:
-            msg = json.loads(line)
-        except Exception:
-            continue
-        if isinstance(msg, dict):
-            return msg
+            msg = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return None, (ERR_PARSE, "Parse error")
+        if not isinstance(msg, dict):
+            return None, (ERR_INVALID_REQUEST, "Invalid Request: expected one JSON object")
+        return msg, None
 
 
 def _send(obj):
@@ -474,89 +569,112 @@ def _send(obj):
     sys.stdout.flush()
 
 
+def _valid_id(id_):
+    if isinstance(id_, bool):
+        return False
+    if isinstance(id_, float):
+        return id_ - id_ == 0.0  # finite: inf and nan would not serialise as JSON
+    return isinstance(id_, (str, int))
+
+
+def _tool_error(id_, message):
+    return {
+        "jsonrpc": "2.0", "id": id_,
+        "result": {
+            "content": [{"type": "text", "text": json.dumps({"error": message})}],
+            "isError": True,
+        },
+    }
+
+
+def _handle(msg):
+    """Answer one request object; notifications and responses get nothing."""
+    if msg.get("id") is None:
+        return
+    id_ = msg["id"]
+    if not _valid_id(id_):
+        _send(_error(None, ERR_INVALID_REQUEST, "Invalid Request: id must be a string or a number"))
+        return
+    method = msg.get("method")
+    if not isinstance(method, str):
+        _send(_error(id_, ERR_INVALID_REQUEST, "Invalid Request: method must be a string"))
+        return
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        params = {}
+
+    requested = _requested_version(params)
+    if requested is not None and not protocol_supported(requested):
+        _send(_unsupported_version(id_, requested))
+        return
+
+    if method == "server/discover":
+        # MUST-implement in 2026-07-28, and the stdio backward-compat probe:
+        # a modern client sends it first and falls back to initialize on any
+        # error that is not a recognized modern one.
+        _send({"jsonrpc": "2.0", "id": id_, "result": {
+            "supportedVersions": SUPPORTED_VERSIONS,
+            "capabilities": {"tools": {}},
+            "instructions": SERVER_INSTRUCTIONS,
+            "ttlMs": CACHE_TTL_MS,
+            "cacheScope": "public",
+        }})
+    elif method == "initialize":
+        proposed = params.get("protocolVersion")
+        _send({
+            "jsonrpc": "2.0", "id": id_,
+            "result": {
+                "protocolVersion": proposed if protocol_supported(proposed) else PROTOCOL_LEGACY,
+                "capabilities": {"tools": {}},
+                "serverInfo": _server_info(),
+            },
+        })
+    elif method == "ping":
+        _send({"jsonrpc": "2.0", "id": id_, "result": {}})
+    elif method == "tools/list":
+        _send({"jsonrpc": "2.0", "id": id_, "result": {
+            "tools": sorted(TOOL_DEFINITIONS, key=lambda t: t.get("name", "")),
+            "ttlMs": CACHE_TTL_MS,
+            "cacheScope": "public",
+        }})
+    elif method == "tools/call":
+        tool_name = params.get("name")
+        tool_args = params.get("arguments")
+        if not isinstance(tool_args, dict):
+            tool_args = {}
+        handler = TOOLS.get(tool_name) if isinstance(tool_name, str) else None
+        if handler is None:
+            _send(_tool_error(id_, f"unknown tool: {_echo(tool_name)}"))
+            return
+        try:
+            result = handler(tool_args)
+        except Exception as e:
+            _send(_tool_error(id_, str(e)[:500]))
+            return
+        envelope = {"content": [{"type": "text", "text": json.dumps(result)}]}
+        if isinstance(result, dict) and "error" in result:
+            envelope["isError"] = True
+        _send({"jsonrpc": "2.0", "id": id_, "result": envelope})
+    else:
+        _send(_error(id_, ERR_METHOD_NOT_FOUND, f"Method not found: {_echo(method)}"))
+
+
 def main():
     sys.stderr.write(f"{SERVER_NAME}-mcp v{SERVER_VERSION} starting (version range: " + ", ".join(SUPPORTED_VERSIONS) + ")\n")
     sys.stderr.flush()
     while True:
-        msg = _read_msg()
-        if msg is None:
+        msg, err = _read_msg()
+        if msg is None and err is None:
             break
-        method = msg.get("method", "")
-        id_ = msg.get("id")
-        params = msg.get("params")
-        if not isinstance(params, dict):
-            params = {}
-
-        if id_ is None:
+        if err is not None:
+            _send(_error(None, *err))
             continue
-
-        requested = _requested_version(params)
-        if requested is not None and not protocol_supported(requested):
-            _send(_unsupported_version(id_, requested))
-            continue
-
-        if method == "server/discover":
-            # MUST-implement in 2026-07-28, and the stdio backward-compat probe:
-            # a modern client sends it first and falls back to initialize on any
-            # error that is not a recognized modern one.
-            _send({"jsonrpc": "2.0", "id": id_, "result": {
-                "supportedVersions": SUPPORTED_VERSIONS,
-                "capabilities": {"tools": {}},
-                "instructions": SERVER_INSTRUCTIONS,
-                "ttlMs": CACHE_TTL_MS,
-                "cacheScope": "public",
-            }})
-        elif method == "initialize":
-            _send({
-                "jsonrpc": "2.0", "id": id_,
-                "result": {
-                    "protocolVersion": (
-                        params.get("protocolVersion")
-                        if protocol_supported(params.get("protocolVersion"))
-                        else PROTOCOL_LEGACY
-                    ),
-                    "capabilities": {"tools": {}},
-                    "serverInfo": _server_info(),
-                },
-            })
-        elif method == "ping":
-            _send({"jsonrpc": "2.0", "id": id_, "result": {}})
-        elif method == "tools/list":
-            _send({"jsonrpc": "2.0", "id": id_, "result": {
-                "tools": sorted(TOOL_DEFINITIONS, key=lambda t: t.get("name", "")),
-                "ttlMs": CACHE_TTL_MS,
-                "cacheScope": "public",
-            }})
-        elif method == "tools/call":
-            tool_name = params.get("name", "")
-            tool_args = params.get("arguments")
-            if not isinstance(tool_args, dict):
-                tool_args = {}
-            if tool_name != "temporal_staleness_audit":
-                _send({
-                    "jsonrpc": "2.0", "id": id_,
-                    "result": {
-                        "content": [{"type": "text", "text": json.dumps({"error": f"unknown tool: {tool_name}"})}],
-                        "isError": True,
-                    },
-                })
-                continue
-            try:
-                result = tool_temporal_staleness_audit(tool_args)
-                envelope = {"content": [{"type": "text", "text": json.dumps(result)}]}
-                if isinstance(result, dict) and "error" in result:
-                    envelope["isError"] = True
-                _send({"jsonrpc": "2.0", "id": id_, "result": envelope})
-            except Exception as e:
-                _send({
-                    "jsonrpc": "2.0", "id": id_,
-                    "result": {
-                        "content": [{"type": "text", "text": json.dumps({"error": str(e)})}],
-                        "isError": True,
-                    },
-                })
-        else:
-            _send({"jsonrpc": "2.0", "id": id_, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+        try:
+            _handle(msg)
+        except Exception:
+            id_ = msg.get("id")
+            if _valid_id(id_):
+                _send(_error(id_, ERR_INTERNAL, "Internal error"))
 
 
 if __name__ == "__main__":

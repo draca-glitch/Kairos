@@ -89,13 +89,13 @@ class TestFutureQueryWithRealTasks(unittest.TestCase):
         self.tasks_db = Path(self.tmp.name) / "tasks.db"
         self.memory_db = Path(self.tmp.name) / "missing.db"  # intentionally absent
         _make_tasks_db(self.tasks_db, [
-            {"title": "Overdue high", "area": "brf", "priority": "high", "due_date": _iso_offset(-10)},
-            {"title": "Overdue med", "area": "brf", "priority": "medium", "due_date": _iso_offset(-3)},
-            {"title": "Due today",  "area": "brf", "priority": "medium", "due_date": _iso_offset(0)},
-            {"title": "Tomorrow",   "area": "brf", "priority": "medium", "due_date": _iso_offset(1)},
-            {"title": "In 5 days",  "area": "iss-seb-pdc1", "priority": "low", "due_date": _iso_offset(5)},
-            {"title": "Out of horizon", "area": "brf", "priority": "low", "due_date": _iso_offset(30)},
-            {"title": "Closed",     "area": "brf", "status": "done", "due_date": _iso_offset(-5)},
+            {"title": "Overdue high", "area": "club", "priority": "high", "due_date": _iso_offset(-10)},
+            {"title": "Overdue med", "area": "club", "priority": "medium", "due_date": _iso_offset(-3)},
+            {"title": "Due today",  "area": "club", "priority": "medium", "due_date": _iso_offset(0)},
+            {"title": "Tomorrow",   "area": "club", "priority": "medium", "due_date": _iso_offset(1)},
+            {"title": "In 5 days",  "area": "work-site-b", "priority": "low", "due_date": _iso_offset(5)},
+            {"title": "Out of horizon", "area": "club", "priority": "low", "due_date": _iso_offset(30)},
+            {"title": "Closed",     "area": "club", "status": "done", "due_date": _iso_offset(-5)},
         ])
         self.mod = _load_module(self.tasks_db, self.memory_db)
 
@@ -154,8 +154,8 @@ class TestObligationsFor(unittest.TestCase):
         self.tasks_db = Path(self.tmp.name) / "tasks.db"
         self.memory_db = Path(self.tmp.name) / "missing.db"
         _make_tasks_db(self.tasks_db, [
-            {"title": "BRF task", "area": "brf", "due_date": _iso_offset(-1)},
-            {"title": "ISS task", "area": "iss-seb-pdc1", "due_date": _iso_offset(-1)},
+            {"title": "Club task", "area": "club", "due_date": _iso_offset(-1)},
+            {"title": "Work task", "area": "work-site-b", "due_date": _iso_offset(-1)},
             {"title": "House task", "area": "private-house", "due_date": _iso_offset(2)},
         ])
         self.mod = _load_module(self.tasks_db, self.memory_db)
@@ -163,14 +163,14 @@ class TestObligationsFor(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_area_filter_isolates_brf(self):
-        result = self.mod.tool_temporal_obligations_for({"area": "brf", "horizon_days": 7})
+    def test_area_filter_isolates_club(self):
+        result = self.mod.tool_temporal_obligations_for({"area": "club", "horizon_days": 7})
         all_titles = (
             [t["title"] for t in result["tasks"]["overdue"]]
             + [t["title"] for t in result["tasks"]["upcoming"]]
         )
-        self.assertIn("BRF task", all_titles)
-        self.assertNotIn("ISS task", all_titles)
+        self.assertIn("Club task", all_titles)
+        self.assertNotIn("Work task", all_titles)
         self.assertNotIn("House task", all_titles)
 
     def test_missing_area_returns_error(self):
@@ -208,13 +208,17 @@ class TestExpiringMemories(unittest.TestCase):
 
 
 class TestBothDbsAbsent(unittest.TestCase):
-    def test_both_missing_returns_empty_but_no_crash(self):
+    def test_both_missing_is_reported_not_silent(self):
         with tempfile.TemporaryDirectory() as tmp:
             mod = _load_module(Path(tmp) / "no-tasks.db", Path(tmp) / "no-memory.db")
             result = mod.tool_temporal_future_query({})
             self.assertFalse(result["tasks"]["available"])
             self.assertFalse(result["expiring_memories"]["available"])
-            self.assertEqual(result["highlights"], [])
+            self.assertEqual(result["highlights"], [
+                "could not read the task database (missing)",
+                "could not read the memory database (missing)",
+            ])
+            self.assertEqual(sorted(os.listdir(tmp)), [])
 
 
 def _add_memory_links(path: Path, links: list[tuple[int, int, str]]) -> None:
@@ -424,6 +428,300 @@ class TestMemoryValidity(unittest.TestCase):
         self.assertTrue(mems["available"])
         self.assertEqual(mems["count"], 1)
         self.assertEqual(mems["expired_active"]["count"], 1)
+
+
+
+# --- 0.14.3: read-only without side effects, privacy, unreadable sources ---
+
+
+def _make_ns_memory_db(path: Path, rows: list[dict]) -> None:
+    """A Mnemos-shaped store: memories carry a namespace."""
+    conn = sqlite3.connect(path)
+    conn.execute("""
+        CREATE TABLE memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            namespace TEXT NOT NULL DEFAULT 'default',
+            content TEXT,
+            project TEXT,
+            type TEXT DEFAULT 'fact',
+            status TEXT DEFAULT 'active',
+            valid_until TEXT
+        )
+    """)
+    for r in rows:
+        conn.execute(
+            "INSERT INTO memories(namespace, content, project, status, valid_until) VALUES (?, ?, ?, ?, ?)",
+            (r.get("namespace", "default"), r["content"], r.get("project", "general"),
+             r.get("status", "active"), r.get("valid_until")))
+    conn.commit()
+    conn.close()
+
+
+class _EnvCase(unittest.TestCase):
+    KEYS = ("KAIROS_MEMORY_NAMESPACE", "MNEMOS_NAMESPACE", "KAIROS_PRIVATE_AREAS",
+            "KAIROS_PRIVATE_PROJECTS", "KAIROS_TASKS_DB", "KAIROS_MEMORY_DB")
+
+    def setUp(self):
+        self._saved = {k: os.environ.get(k) for k in self.KEYS}
+        for k in self.KEYS:
+            os.environ.pop(k, None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+
+class TestReadOnlyOpen(_EnvCase):
+    def test_wal_database_without_a_writer_leaves_no_side_files(self):
+        db = self.dir / "tasks.db"
+        _make_tasks_db(db, [{"title": "t", "area": "a", "due_date": _iso_offset(-1)}])
+        conn = sqlite3.connect(db)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.close()
+        self.assertEqual(sorted(os.listdir(self.dir)), ["tasks.db"])
+        mod = _load_module(db, self.dir / "none.db")
+        self.assertEqual(mod.tool_temporal_future_query({})["tasks"]["counts"]["overdue"], 1)
+        self.assertEqual(sorted(os.listdir(self.dir)), ["tasks.db"])
+
+    def test_wal_database_with_a_live_writer_reads_uncheckpointed_rows(self):
+        db = self.dir / "tasks.db"
+        _make_tasks_db(db, [{"title": "t", "area": "a", "due_date": _iso_offset(-1)}])
+        writer = sqlite3.connect(db)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("INSERT INTO tasks(title, area, due_date) VALUES ('w', 'a', ?)", (_iso_offset(-2),))
+        writer.commit()
+        try:
+            mod = _load_module(db, self.dir / "none.db")
+            self.assertEqual(mod.tool_temporal_future_query({})["tasks"]["counts"]["overdue"], 2)
+        finally:
+            writer.close()
+
+    def test_uri_characters_in_the_path_neither_break_mode_ro_nor_create_files(self):
+        odd = self.dir / "we#ird?dir %41"
+        odd.mkdir()
+        db = odd / "tasks.db"
+        _make_tasks_db(db, [{"title": "t", "area": "a", "due_date": _iso_offset(0)}])
+        mod = _load_module(db, odd / "none?.db")
+        result = mod.tool_temporal_future_query({})
+        self.assertEqual(result["tasks"]["counts"]["due_today"], 1)
+        self.assertEqual(sorted(os.listdir(odd)), ["tasks.db"])
+        self.assertEqual(sorted(os.listdir(self.dir)), ["we#ird?dir %41"])
+
+    def test_a_locked_database_answers_quickly_and_says_so(self):
+        import time
+        db = self.dir / "tasks.db"
+        _make_tasks_db(db, [{"title": "t", "area": "a", "due_date": _iso_offset(-1)}])
+        holder = sqlite3.connect(db, isolation_level=None)
+        holder.execute("BEGIN EXCLUSIVE")
+        try:
+            mod = _load_module(db, self.dir / "none.db")
+            started = time.monotonic()
+            result = mod.tool_temporal_future_query({})
+            self.assertLess(time.monotonic() - started, 2.0)
+        finally:
+            holder.execute("ROLLBACK")
+            holder.close()
+        self.assertFalse(result["tasks"]["available"])
+        self.assertIn("could not read the task database (locked)", result["highlights"])
+
+    def test_empty_and_wrong_schema_databases_are_reported(self):
+        empty = self.dir / "empty.db"
+        empty.write_bytes(b"")
+        other = self.dir / "other.db"
+        sqlite3.connect(other).execute("CREATE TABLE unrelated (x)").connection.close()
+        mod = _load_module(empty, other)
+        highlights = mod.tool_temporal_future_query({})["highlights"]
+        self.assertIn("could not read the task database (empty)", highlights)
+        self.assertIn("could not read the memory database (wrong schema)", highlights)
+
+    def test_paths_are_resolved_per_call(self):
+        first = self.dir / "a.db"
+        second = self.dir / "b.db"
+        _make_tasks_db(first, [{"title": "one", "area": "a", "due_date": _iso_offset(0)}])
+        _make_tasks_db(second, [{"title": "x", "area": "a", "due_date": _iso_offset(0)},
+                                {"title": "y", "area": "a", "due_date": _iso_offset(0)}])
+        mod = _load_module(first, self.dir / "none.db")
+        self.assertEqual(mod.tool_temporal_future_query({})["tasks"]["counts"]["due_today"], 1)
+        os.environ["KAIROS_TASKS_DB"] = str(second)
+        self.assertEqual(mod.tool_temporal_future_query({})["tasks"]["counts"]["due_today"], 2)
+
+
+class TestMemoryNamespace(_EnvCase):
+    def setUp(self):
+        super().setUp()
+        self.memory_db = self.dir / "memory.db"
+        _make_ns_memory_db(self.memory_db, [
+            {"namespace": "alice", "content": "alice soon", "valid_until": _iso_offset(2)},
+            {"namespace": "alice", "content": "alice hidden project", "project": "diary",
+             "valid_until": _iso_offset(2)},
+            {"namespace": "bob", "content": "bob soon", "valid_until": _iso_offset(2)},
+            {"namespace": "self:agent", "content": "agent soon", "valid_until": _iso_offset(2)},
+            {"namespace": "default", "content": "default soon", "valid_until": _iso_offset(2)},
+        ])
+        self.mod = _load_module(self.dir / "none.db", self.memory_db)
+
+    def _mems(self):
+        return self.mod.tool_temporal_future_query({"horizon_days": 7})
+
+    def test_no_namespace_configured_reads_no_memory_content(self):
+        result = self._mems()
+        mems = result["expiring_memories"]
+        self.assertFalse(mems["available"])
+        self.assertTrue(mems["withheld"])
+        self.assertNotIn("expiring", mems)
+        self.assertTrue(any("no memory namespace configured" in h for h in result["highlights"]))
+
+    def test_configured_namespace_only(self):
+        os.environ["KAIROS_MEMORY_NAMESPACE"] = "alice"
+        mems = self._mems()["expiring_memories"]
+        self.assertEqual(sorted(m["preview"] for m in mems["expiring"]),
+                         ["alice hidden project", "alice soon"])
+        self.assertEqual(mems["count"], 2)
+
+    def test_mnemos_namespace_is_the_fallback(self):
+        os.environ["MNEMOS_NAMESPACE"] = "bob"
+        mems = self._mems()["expiring_memories"]
+        self.assertEqual([m["preview"] for m in mems["expiring"]], ["bob soon"])
+
+    def test_self_namespace_is_never_read(self):
+        os.environ["KAIROS_MEMORY_NAMESPACE"] = "self:agent"
+        mems = self._mems()["expiring_memories"]
+        self.assertFalse(mems["available"])
+        self.assertNotIn("expiring", mems)
+
+    def test_private_projects_are_excluded_from_lists_and_counts(self):
+        os.environ["KAIROS_MEMORY_NAMESPACE"] = "alice"
+        os.environ["KAIROS_PRIVATE_PROJECTS"] = "dia*"
+        mems = self._mems()["expiring_memories"]
+        self.assertEqual([m["preview"] for m in mems["expiring"]], ["alice soon"])
+        self.assertEqual(mems["count"], 1)
+
+    def test_utc_valid_until_is_bucketed_by_local_date(self):
+        import time
+        from datetime import datetime, timezone
+        saved_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "KST-5"  # UTC+5: local 02:00 tomorrow is 21:00 UTC today
+        time.tzset()
+        try:
+            os.environ["KAIROS_MEMORY_NAMESPACE"] = "alice"
+            local_early_tomorrow = datetime.combine(date.today() + timedelta(days=1),
+                                                    datetime.min.time()).replace(hour=2).astimezone()
+            stamp = local_early_tomorrow.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.assertEqual(stamp[:10], date.today().isoformat())
+            _make_ns_memory_db(self.dir / "utc.db", [
+                {"namespace": "alice", "content": "utc stamped", "valid_until": stamp}])
+            mod = _load_module(self.dir / "none.db", self.dir / "utc.db")
+            mems = mod.tool_temporal_future_query({"horizon_days": 7})["expiring_memories"]
+            self.assertEqual(mems["expiring"][0]["days_until"], 1)
+        finally:
+            if saved_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = saved_tz
+            time.tzset()
+
+
+class TestPrivateAreas(_EnvCase):
+    def setUp(self):
+        super().setUp()
+        self.tasks_db = self.dir / "tasks.db"
+        _make_tasks_db(self.tasks_db, [
+            {"title": "secret late", "area": "private-garden", "priority": "high",
+             "due_date": _iso_offset(-1)},
+            {"title": "secret soon", "area": "private-garden", "due_date": _iso_offset(1)},
+            {"title": "lab late", "area": "lab", "due_date": _iso_offset(-1)},
+            {"title": "lab soon", "area": "lab-north", "due_date": _iso_offset(2)},
+        ])
+        self.mod = _load_module(self.tasks_db, self.dir / "none.db")
+
+    def test_default_private_glob_hides_lists_counts_and_highlights(self):
+        result = self.mod.tool_temporal_future_query({"horizon_days": 7})
+        tasks = result["tasks"]
+        titles = [t["title"] for t in tasks["overdue"] + tasks["due_today"] + tasks["upcoming"]]
+        self.assertNotIn("secret late", titles)
+        self.assertNotIn("secret soon", titles)
+        self.assertEqual(tasks["counts"]["overdue"], 1)
+        self.assertEqual(tasks["counts"]["overdue_high"], 0)
+        self.assertEqual(tasks["counts"]["upcoming_in_horizon"], 1)
+        self.assertNotIn("secret", " ".join(result["highlights"]))
+
+    def test_private_area_is_not_known_and_not_matchable(self):
+        for query in ("private-garden", "private", "garden", "p"):
+            result = self.mod.tool_temporal_obligations_for({"area": query})
+            self.assertIn("error", result, query)
+            self.assertNotIn("private", result["error"].replace(f"'{query}'", ""))
+            self.assertEqual(result["known_areas"], ["lab", "lab-north"])
+
+    def test_custom_private_globs(self):
+        os.environ["KAIROS_PRIVATE_AREAS"] = "lab-*, nothing"
+        result = self.mod.tool_temporal_future_query({"horizon_days": 7})
+        titles = [t["title"] for t in result["tasks"]["overdue"] + result["tasks"]["upcoming"]]
+        self.assertEqual(sorted(titles), ["lab late", "secret late", "secret soon"])
+
+    def test_single_letters_and_fragments_select_nothing(self):
+        for query in ("l", "la", "nort"):
+            self.assertIn("error", self.mod.tool_temporal_obligations_for({"area": query}), query)
+        self.assertEqual(self.mod.tool_temporal_obligations_for({"area": "north"})["matched_areas"],
+                         ["lab-north"])
+
+    def test_echoed_area_is_capped(self):
+        result = self.mod.tool_temporal_obligations_for({"area": "z" * 5000})
+        self.assertLess(len(result["error"]), 300)
+
+    def test_unreadable_db_for_one_area_reports_could_not_read(self):
+        os.environ["KAIROS_TASKS_DB"] = str(self.dir / "gone.db")
+        result = self.mod.tool_temporal_obligations_for({"area": "lab"})
+        self.assertFalse(result["tasks"]["available"])
+        self.assertIn("could not read the task database (missing)", result["highlights"])
+
+
+class TestDueDateWithTime(_EnvCase):
+    def test_due_date_with_a_time_is_due_today(self):
+        db = self.dir / "tasks.db"
+        _make_tasks_db(db, [
+            {"title": "at three", "area": "a", "due_date": _iso_offset(0) + "T15:00:00"},
+            {"title": "spaced", "area": "a", "due_date": _iso_offset(0) + " 08:00"},
+            {"title": "tomorrow noon", "area": "a", "due_date": _iso_offset(1) + "T12:00"},
+        ])
+        mod = _load_module(db, self.dir / "none.db")
+        tasks = mod.tool_temporal_future_query({})["tasks"]
+        self.assertEqual(sorted(t["title"] for t in tasks["due_today"]), ["at three", "spaced"])
+        self.assertEqual(tasks["counts"]["overdue"], 0)
+        self.assertEqual([t["days_until"] for t in tasks["upcoming"]], [1])
+
+
+class TestStandaloneImport(_EnvCase):
+    def test_cwd_and_empty_hooks_dir_are_never_import_sources(self):
+        import shutil
+        import subprocess
+        import sys
+        standalone = self.dir / "standalone"
+        standalone.mkdir()
+        for name in ("temporal-future.py", "temporal-pattern.py", "temporal-staleness.py"):
+            shutil.copy(REPO_ROOT / "mcp" / name, standalone / name)
+        trap = self.dir / "cwd"
+        trap.mkdir()
+        for mod in ("temporal_lib", "keywords"):
+            (trap / f"{mod}.py").write_text(
+                "import pathlib\npathlib.Path(__file__).with_suffix('.imported').write_text('x')\n"
+                "raise SystemExit('imported from cwd')\n")
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("KAIROS_", "CLAUDE_KIT_", "MNEMOS_"))}
+        env.update({"HOME": str(self.dir / "home"), "USERPROFILE": str(self.dir / "home"),
+                    "CLAUDE_KIT_HOOKS_DIR": "", "PYTHONPATH": ""})
+        ping = '{"jsonrpc": "2.0", "id": 1, "method": "ping"}\n'
+        for name in ("temporal-future.py", "temporal-pattern.py", "temporal-staleness.py"):
+            proc = subprocess.run([sys.executable, str(standalone / name)], input=ping,
+                                  capture_output=True, text=True, timeout=60, cwd=trap, env=env)
+            self.assertIn('"id": 1', proc.stdout, (name, proc.stderr))
+        self.assertEqual(sorted(p.name for p in trap.iterdir()), ["keywords.py", "temporal_lib.py"])
 
 
 if __name__ == "__main__":

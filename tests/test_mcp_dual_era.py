@@ -159,8 +159,11 @@ def test_server_survives_junk_lines_and_null_params(server):
     proc = subprocess.run([sys.executable, str(MCP_DIR / f"{server}.py")],
                           input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
-    out = {r.get("id"): r for r in map(json.loads, filter(str.strip, proc.stdout.splitlines()))}
+    replies = list(map(json.loads, filter(str.strip, proc.stdout.splitlines())))
+    out = {r["id"]: r for r in replies if r.get("id") is not None}
     assert sorted(out) == [1, 2, 3, 4, 5, 6], "every request after the junk must be answered"
+    # Since 0.14.3 the junk itself is answered too: a parse error and an invalid request.
+    assert [r["error"]["code"] for r in replies if r.get("id") is None] == [-32700, -32600]
     assert out[1]["result"]["protocolVersion"] == LEGACY
     assert out[2]["result"]["isError"] is True
     assert out[3]["result"]["isError"] is True

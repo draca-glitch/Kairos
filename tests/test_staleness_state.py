@@ -85,3 +85,8 @@ def test_module_loads_staleness_mcp():
     assert mod is not None
     verdict = mod.assess("which api version should I target", None)
     assert verdict["risk"] in ("low", "medium", "high")
+
+
+def test_future_cutoff_is_named_in_the_line():
+    line = ss.render("api", {"risk": "unknown", "cutoff_warning": "x", "days_since_cutoff": -3})
+    assert line == "[staleness] 'api' risk=unknown: CLAUDE_TRAINING_CUTOFF is in the future, check it"

@@ -47,10 +47,10 @@ Six metrics:
 - `heatmap_hour`: hour-of-day activity buckets
 - `heatmap_dow`: day-of-week activity buckets
 - `session_durations`: minute distribution (min/p25/median/p75/p90/max)
-- `gap_distribution`: between-session gap distribution
+- `gap_distribution`: idle gaps between sessions (overlapping sessions in parallel transcripts are merged first)
 - `current_state_vs_baseline`: now vs historical for this hour/dow
 
-Only prompts the user typed are counted: subagent transcripts (`<session>/subagents/`) and events flagged `isSidechain`, `isMeta` or `isCompactSummary` (subagent kickoffs, injected context, subagent hand-backs, compaction summaries) are skipped. A session is a run of prompts in one transcript with no idle gap above 30 minutes, so a transcript resumed the next day is two sessions. `days_back` is clamped to 1-365, and a window with no prompts returns a `no data` note instead of zeros.
+A prompt is a `user` event with role `user` and text content: what the user typed, and also what the harness writes in the user's name (a slash command, an interruption marker). Skipped: tool results, task notifications, subagent transcripts (`<session>/subagents/`), events flagged `isSidechain`, `isMeta` or `isCompactSummary` (subagent kickoffs, injected context, subagent hand-backs, compaction summaries), a line that does not parse or lacks a timezone-aware timestamp (only that line), a timestamp in the future and a `sessionId` that is not a string. A session is a run of prompts in one transcript with no idle gap above 30 minutes, so a transcript resumed the next day is two sessions. `days_back` is clamped to 1-365, and a window with no prompts returns a `no data` note instead of zeros.
 
 Pure stdlib. Registered as `temporal-pattern` MCP server in `~/.claude.json`. Activates per-session.
 
@@ -125,38 +125,44 @@ MCP server exposing `temporal_staleness_audit(topic, domain?)`. Returns a risk a
 | news, politics, sports | 7 d |
 | crypto, weather | 1–3 d |
 
-Suggestions: `proceed` (low risk), `qualify` (medium), `web_search` (high). Domain is optional, if omitted, the tool infers from keywords in the topic, matched as whole words (`api` does not fire inside `therapist`). A topic with no recognisable domain is graded at most `medium` / `qualify`. Training cutoff is `2026-01-01` by default; set `CLAUDE_TRAINING_CUTOFF` to the real cutoff of the model in use. While it is unset the result carries `cutoff_source: "assumed-default"` and a `cutoff_note`, and the injected `[staleness]` line reads "since assumed cutoff".
+Suggestions: `proceed` (low risk), `qualify` (medium), `web_search` (high). Domain is optional; the tool always infers one from keywords in the topic as well, matched as whole words (`api` does not fire inside `therapist`), and the more volatile of the given and the inferred domain decides, so `general` does not make a CVE question ageless. An unrecognised domain falls back to inference. A topic with no recognisable domain is graded at most `medium` / `qualify`. A cutoff in the future gives `risk: unknown` with a `cutoff_warning`, not zero days. The topic is echoed back capped at 200 characters. Training cutoff is `2026-01-01` by default; set `CLAUDE_TRAINING_CUTOFF` to the real cutoff of the model in use. While it is unset the result carries `cutoff_source: "assumed-default"` and a `cutoff_note`, and the injected `[staleness]` line reads "since assumed cutoff".
 
 ## Future orientation (Layer 5)
 
 ```
-$ # via MCP, args = {"horizon_days": 7}
+$ # via MCP, args = {"horizon_days": 7}   (invented example data)
 {
-  "now": "2026-05-11T22:14:45 CEST",
+  "now": "2026-05-11T22:14:45+02:00",
   "horizon_days": 7,
   "tasks": {
-    "counts": {"overdue": 23, "due_today": 0, "upcoming_in_horizon": 2},
-    "overdue":  [{"id": 91, "title": "WO 1235527: ...", "area": "iss-seb-pdc2", "due_date": "2025-06-02", "days_until": -343, ...}],
-    "upcoming": [{"id": 64, "title": "Reservkraftsprov PDC1 – Maj", "due_date": "2026-05-17", "days_until": 6, ...}]
+    "counts": {"overdue": 3, "overdue_high": 1, "due_today": 0, "upcoming_in_horizon": 2},
+    "overdue":  [{"id": 12, "title": "Return the library books", "area": "home", "due_date": "2026-05-02", "days_until": -9, ...}],
+    "upcoming": [{"id": 31, "title": "Water the greenhouse", "area": "garden", "due_date": "2026-05-17", "days_until": 6, ...}]
   },
-  "expiring_memories": {"available": true, "count": 0, "expiring": []},
+  "expiring_memories": {"available": true, "count": 0, "expiring": [], "namespace": "alice", ...},
   "highlights": [
-    "23 overdue task(s) (4 high-priority)",
-    "next: 'Reservkraftsprov PDC1 – Maj' in 6d (iss-seb-pdc1)"
+    "3 overdue task(s) (1 high-priority)",
+    "next: 'Water the greenhouse' in 6d (garden)"
   ]
 }
 ```
 
-MCP server exposing `temporal_future_query(horizon_days=7)` and `temporal_obligations_for(area, horizon_days=7)`. Reads task and memory databases directly (paths via `KAIROS_TASKS_DB` and `KAIROS_MEMORY_DB`, defaults `~/work/db/tasks.db` and `~/work/db/memory.db`). If a database does not exist on disk, that source reports `{available: false}` and the rest of the query still returns; adopters without a tasks system still get expiring-memory queries, and adopters without memory still get task queries.
+MCP server exposing `temporal_future_query(horizon_days=7)` and `temporal_obligations_for(area, horizon_days=7)`. Reads task and memory databases directly (paths via `KAIROS_TASKS_DB` and `KAIROS_MEMORY_DB`, defaults `~/work/db/tasks.db` and `~/work/db/memory.db`), resolved again on every call. A source that is missing, empty, locked, unreadable or of the wrong schema reports `{available: false, reason, error}` and a `could not read the ... database (<reason>)` line in `highlights`, so it never reads as "nothing is due"; the rest of the query still returns.
 
-`counts` are true totals; each task list holds at most 50 rows. `area` in `temporal_obligations_for` is an exact area name or a prefix of any hyphen-separated part of one (with areas `work-site-a` and `work-site-b`, both `work` and `site` select the two; `matched_areas` in the result says which). An area that matches nothing is an error listing the known areas, never an empty result. `expiring_memories.expiring` holds active memories whose `valid_until` falls today or later inside the horizon; `expiring_memories.expired_active` gives the count of active memories already past `valid_until` and the newest five. A memory Mnemos has superseded (an outgoing `evolves` or `superseded_by` link, with `valid_until` set to the day it was replaced) is in neither.
+Reads have no side effects: the database is opened through an escaped `file:` URI with `mode=ro` and a 0.25 s busy timeout, and is never created. A WAL database without a `-wal` file beside it has no writer and is opened `immutable`, so no `-wal`/`-shm` files appear; a WAL database whose `-wal` file exists is read through SQLite's normal shared-memory protocol (correct reads while another process writes), which uses that writer's side files.
+
+Privacy. Memories are read from one namespace only: `KAIROS_MEMORY_NAMESPACE` (config `memory_namespace`), else `MNEMOS_NAMESPACE`. With neither set, no memory content is read and `expiring_memories` carries a note saying so (also a `highlights` line). A `self:*` namespace is never read. A store whose `memories` table has no `namespace` column is a single-namespace store and is read as it is. `KAIROS_PRIVATE_AREAS` (config `private_areas`, comma-separated globs, default `private-*`) removes task areas from every list, count, highlight, the known-areas error text and area matching; `KAIROS_PRIVATE_PROJECTS` (config `private_projects`, same form, default empty) does the same for memory projects.
+
+`counts` are true totals; each task list holds at most 50 rows. A `due_date` or `valid_until` with a time is bucketed by its date (a value with a UTC offset, such as `...Z`, is converted to the local date first). `area` in `temporal_obligations_for` is an exact area name or a run of whole hyphen-separated parts of one (with areas `work-site-a` and `work-site-b`, `work`, `site` and `work-site` select the two, a fragment such as `si` selects nothing; `matched_areas` in the result says which). An area that matches nothing is an error listing the known areas, never an empty result. `expiring_memories.expiring` holds active memories whose `valid_until` falls today or later inside the horizon; `expiring_memories.expired_active` gives the count of active memories already past `valid_until` and the newest five. A memory Mnemos has superseded (an outgoing `evolves` or `superseded_by` link, with `valid_until` set to the day it was replaced) is in neither.
+
+The `[obligations]` injection (`hooks/future-state.py`) carries counts and dates only, never a task title or area, for example `[obligations] 2 overdue (1 high) · 1 due today · next: today`. When the task database cannot be read it prints `[obligations] unavailable: could not read tasks (<reason>)` instead of staying silent.
 
 Schema expectations:
 
 | DB | Table | Required fields |
 |---|---|---|
 | tasks | `tasks` | `id`, `title`, `area`, `priority` (`high`/`medium`/`low`), `status` (`open`/`done`/`cancelled`), `due_date` (ISO date or NULL) |
-| memory | `memories` | `id`, `content`, `status`, `valid_until` (ISO date or NULL), Mnemos schema |
+| memory | `memories` | `id`, `content`, `status`, `valid_until` (ISO date or NULL), `namespace` and `project` (optional), Mnemos schema |
 
 The `highlights` list is the model's quick-attention layer: one-liners like `"3 task(s) due TODAY"`, `"23 overdue (4 high-priority)"`, `"next: <title> in 6d (area)"`, `"M memory(ies) expiring in window"`. Designed to fit in a thinking budget so the model can absorb forward-state without parsing the structured payload.
 
@@ -225,6 +231,9 @@ One file, read by every hook, MCP server and harness adapter: `~/.config/kairos/
 | `future_horizon_days` | `7` | Upcoming window for the obligations line |
 | `memory_db` | see below | Mnemos store read for expiring memories |
 | `tasks_db` | `~/work/db/tasks.db` | Task database read for obligations |
+| `memory_namespace` | unset (falls back to `MNEMOS_NAMESPACE`) | The one Mnemos namespace Layer 5 reads; with none, no memory content is read |
+| `private_areas` | `private-*` | Comma-separated globs (or a JSON list) of task areas Layer 5 never shows or counts |
+| `private_projects` | empty | Same for memory projects |
 | `state_dir` | `~/.claude/state` | Routing state, tracker log, thread rings |
 | `history_backend` | `transcript` | `transcript` (Claude Code) or `ring` (adapter harnesses) |
 | `ring_stale_seconds` | `2592000` (30d) | Prune threshold for abandoned thread rings |
@@ -247,6 +256,10 @@ One file, read by every hook, MCP server and harness adapter: `~/.config/kairos/
 | `CLAUDE_TRAINING_CUTOFF` | `2026-01-01` (reported as assumed while unset) | Date staleness MCP measures elapsed days against; set it to the model's real training cutoff |
 | `KAIROS_TASKS_DB` | config `tasks_db`, else `~/work/db/tasks.db` (or `~/work/tasks.db` if only that exists) | Task database read by Layer 5 (temporal-future MCP) |
 | `KAIROS_MEMORY_DB` | see Configuration | Memory database read by Layer 5 for expiring memories |
+| `KAIROS_MEMORY_NAMESPACE` | `MNEMOS_NAMESPACE`, else none (no memory content read) | Env form of `memory_namespace` |
+| `KAIROS_PRIVATE_AREAS` | `private-*` | Env form of `private_areas` (comma-separated globs) |
+| `KAIROS_PRIVATE_PROJECTS` | empty | Env form of `private_projects` |
+| `CLAUDE_KIT_HOOKS_DIR` | unset | Extra absolute hooks directory a standalone MCP server may load `temporal_lib.py` / `keywords.py` from (after its sibling `hooks/`, before `~/.claude/hooks`); never the working directory |
 
 ## time.sh vs. custom Layer-1 sources
 

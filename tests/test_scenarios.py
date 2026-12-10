@@ -10,6 +10,7 @@ log; this half pins that the context itself is right and free of noise.
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -139,7 +140,9 @@ def test_long_assistant_turn_then_quick_reply_is_not_reflective(scenario):
     ])
     out = scenario.run("looks right, go ahead with the next one please")
     state = out["temporal-state.py"]
-    assert "gap=40s(since-reply)" in state
+    # The stamp is written before the hook runs; on a slow machine a second
+    # or two passes in between.
+    assert re.search(r"gap=4[0-5]s\(since-reply\)", state), state
     assert "turn=15m" in state
     assert "cadence=active-collaboration" in state
     assert "reflective" not in state
@@ -152,7 +155,8 @@ def test_deadline_prompt_with_overdue_and_upcoming_tasks(scenario):
     scenario.task("renew the permit", due_in_days=3)
     line = scenario.run("what is the deadline status this week")["future-state.py"]
     assert line.startswith("[obligations] 1 overdue (1 high)")
-    assert "next: 'renew the permit' in 3d" in line
+    assert "next: in 3d" in line
+    assert "renew the permit" not in line and "file the report" not in line
 
 
 def test_overdue_task_surfaces_even_without_forward_keywords(scenario):

@@ -11,7 +11,13 @@ not drive behavior, even when the tool has real data behind it.
 So this hook delivers the same signal the way Layer 1 delivers time, as an
 ambient orienting line the model reads without having to act:
 
-  [obligations] 2 overdue (1 high) · 1 due today · next: 'X' today (brf) · 2 memories expiring
+  [obligations] 2 overdue (1 high) · 1 due today · next: today · 2 memory(ies) expiring
+
+The line carries counts and dates only, never a task title or area: it
+rides along with every prompt, also through the Grok and Codex adapters,
+which forward it unchanged. A task source that cannot be read prints
+`[obligations] unavailable: could not read tasks (<reason>)` instead of
+silence; an unreadable memory source is marked when the prompt looks ahead.
 
 The gate is STATE, not keywords. It speaks only when something is actually
 overdue or due today (the case worth surfacing unprompted), which makes it
@@ -83,21 +89,25 @@ def render(result: dict, widened: bool) -> str | None:
 
     Always-on gate: overdue or due-today. Widened gate (forward keywords
     present): also upcoming-within-horizon tasks and expiring memories.
+    Counts and dates only; a title or area never reaches the line.
     """
     tasks = result.get("tasks", {})
+    mems = result.get("expiring_memories", {})
+    mems_failed = not mems.get("available") and not mems.get("withheld") and bool(mems)
     if not tasks.get("available"):
-        return None
+        return f"[obligations] unavailable: could not read tasks ({tasks.get('reason') or 'error'})"
     counts = tasks.get("counts", {})
     overdue = counts.get("overdue", 0)
     due_today = counts.get("due_today", 0)
     upcoming = counts.get("upcoming_in_horizon", 0)
-    mems = result.get("expiring_memories", {})
     expiring = mems.get("count", 0) if mems.get("available") else 0
 
     # Always-on gate: overdue or due today. Widened gate (the prompt looks
     # ahead): also upcoming tasks and memories about to expire; a memory
     # with days left is forward-looking state in exactly the same sense.
     if not (overdue or due_today or (widened and (upcoming or expiring))):
+        if widened and mems_failed:
+            return f"[obligations] unavailable: could not read memories ({mems.get('reason') or 'error'})"
         return None
 
     parts = []
@@ -112,24 +122,21 @@ def render(result: dict, widened: bool) -> str | None:
     # due-today, else the nearest upcoming (whenever the horizon has one,
     # widened or not; widening only controls whether upcoming-only state
     # produces a line at all), else the most RECENTLY missed overdue task.
-    # The previous picker fell back to the MOST overdue, which headlines a
-    # long-dead task forever and buries the obligation actually nearest.
-    nxt, when = None, None
+    when = None
     if tasks.get("due_today"):
-        nxt, when = tasks["due_today"][0], "today"
+        when = "today"
     elif tasks.get("upcoming"):
-        nxt = tasks["upcoming"][0]
-        when = f"in {nxt.get('days_until')}d"
+        when = f"in {tasks['upcoming'][0].get('days_until')}d"
     elif tasks.get("overdue"):
         nxt = tasks["overdue"][-1]  # least stale (ORDER BY due_date ASC)
         when = f"{abs(nxt.get('days_until') or 0)}d overdue"
-    if nxt:
-        title = (nxt.get("title") or "")[:50]
-        area = nxt.get("area") or ""
-        parts.append(f"next: '{title}' {when}" + (f" ({area})" if area else ""))
+    if when:
+        parts.append(f"next: {when}")
 
     if expiring:
         parts.append(f"{expiring} memory(ies) expiring")
+    elif widened and mems_failed:
+        parts.append("memories unreadable")
 
     return "[obligations] " + " · ".join(parts) if parts else None
 
@@ -154,6 +161,7 @@ def main() -> int:
         if line:
             print(line)
     except Exception:
+        print("[obligations] unavailable: error")
         return 0
     return 0
 

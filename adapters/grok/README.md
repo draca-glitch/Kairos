@@ -79,8 +79,12 @@ per prompt, after the hook chain, same contract as the Codex adapter.
 
 Same as the Codex adapter: `KAIROS_HOOKS_DIR`, `CLAUDE_KIT_STATE_DIR`,
 `KAIROS_RING_STALE_SECONDS`. DB paths and preferences come from
-`~/.config/kairos/config.json` (`memory_db`, `tasks_db`, `future_inject`,
-...), read by the hooks themselves; env `KAIROS_*` overrides per knob.
+`~/.config/kairos/config.json` (`memory_db`, `tasks_db`, `memory_namespace`,
+`private_areas`, `future_inject`, ...), read by the hooks themselves; env
+`KAIROS_*` overrides per knob. Grok's hook environment rarely carries
+`MNEMOS_NAMESPACE`, so set `memory_namespace` in the config file or the
+obligations line counts no memories. The `[obligations]` line the adapter
+forwards carries counts and dates only, never a task title or area.
 
 ## Expected behavior
 

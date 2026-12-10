@@ -28,7 +28,7 @@ def load(path: Path):
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "environ", {k: v for k, v in os.environ.items()
-                                        if not k.startswith("KAIROS_") and k != "MNEMOS_DB"})
+                                        if not k.startswith(("KAIROS_", "CLAUDE_KIT_", "MNEMOS_"))})
     os.environ["HOME"] = str(tmp_path)
     os.environ["USERPROFILE"] = str(tmp_path)
     temporal_lib.reset_config_cache()
@@ -190,8 +190,9 @@ def test_staleness_state_disabled_by_config(home):
 def test_temporal_future_mcp_resolves_both_dbs_through_the_shared_resolver(home):
     write_config(home, {"memory_db": "/cfg/mem.db", "tasks_db": "/cfg/tasks.db"})
     mod = load(ROOT / "mcp" / "temporal-future.py")
-    assert mod.MEMORY_DB == Path("/cfg/mem.db")
-    assert mod.TASKS_DB == Path("/cfg/tasks.db")
+    assert mod._resolve_dbs() == (Path("/cfg/tasks.db"), Path("/cfg/mem.db"))
+    write_config(home, {"memory_db": "/cfg/other.db", "tasks_db": "/cfg/tasks.db"})
+    assert mod._resolve_dbs()[1] == Path("/cfg/other.db")
 
 
 def test_routing_logged_only_suggests_from_config(home):

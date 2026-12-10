@@ -28,6 +28,9 @@ Env knobs (all optional):
   KAIROS_MEMORY_DB       Mnemos db for future-state; prefer setting memory_db in
                          ~/.config/kairos/config.json (see hooks/temporal_lib.py)
   KAIROS_TASKS_DB        tasks db for future-state; prefer tasks_db in the config
+  KAIROS_MEMORY_NAMESPACE  Mnemos namespace future-state counts memories from;
+                         prefer memory_namespace in the config (the obligations
+                         line itself carries counts and dates, never a title)
 """
 
 from __future__ import annotations

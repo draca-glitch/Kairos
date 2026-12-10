@@ -14,17 +14,25 @@ Tool: temporal_pattern_query
     heatmap_hour              - activity counts bucketed 0-23 (UTC-local converted)
     heatmap_dow               - activity counts bucketed by day of week
     session_durations         - distribution of session length in minutes
-    gap_distribution          - distribution of gaps between sessions
+    gap_distribution          - distribution of idle gaps between sessions
     current_state_vs_baseline - now vs historical baseline for this hour/dow
   days_back (default 60, clamped to 1-365): look-back window
 
 Reads ~/.claude/projects/-<cwd>/*.jsonl (or any path under
-~/.claude/projects/), filters to real user-typed prompts, aggregates.
-Subagent transcripts (any path under a subagents/ directory) and events
-flagged isSidechain, isMeta or isCompactSummary are not prompts and are
-skipped. A session is a run of prompts in one transcript with no idle gap
-above 30 minutes, so a transcript resumed the next day counts as two
-sessions, not one day-long one. An empty window reports "no data".
+~/.claude/projects/) and counts as a prompt every event of type "user"
+with role "user" whose content is text: what the user typed, and also
+what the harness writes in the user's name, such as a slash command or
+an interruption marker. Not counted: tool results, task notifications,
+events flagged isSidechain, isMeta or isCompactSummary, anything in a
+subagents/ directory, a line that does not parse or has no timezone-aware
+timestamp, a timestamp in the future, and a sessionId that is not a
+string. With KAIROS_PATTERN_SOURCES including "ring", every prompt time an
+adapter recorded in a thread ring counts as well (no content filter).
+A session is a run of prompts in one transcript with no idle gap above
+30 minutes, so a transcript resumed the next day counts as two sessions,
+not one day-long one. Gaps between sessions are idle time: sessions that
+overlap (parallel transcripts) are merged first. An empty window reports
+"no data".
 
 Pure stdlib. Newline-delimited JSON-RPC 2.0 over stdin/stdout.
 
@@ -36,6 +44,7 @@ Registration in ~/.claude.json (project-scoped mcpServers):
     }
 """
 
+import importlib.util
 import json
 import os
 import sys
@@ -50,30 +59,42 @@ PROJECTS_DIR = Path(os.environ.get("CLAUDE_PROJECTS_DIR", str(Path.home() / ".cl
 # --- Transcript scanning ---
 
 
-def _import_is_real_user_prompt():
-    """Reuse hooks/temporal_lib.is_real_user_prompt when reachable.
-
-    The MCP server may be deployed alongside the hooks (sibling directory in
-    the repo, or both under ~/.claude/) or standalone. We try a handful of
-    likely paths and fall back to an inline copy if none resolve, so the
-    server stays self-contained even when distributed without the hooks.
-    """
-    here = Path(__file__).resolve().parent
-    candidates = [
-        here.parent / "hooks",                       # repo layout: mcp/ + hooks/
-        Path.home() / ".claude" / "hooks",           # canonical deployed path
-        Path(os.environ.get("CLAUDE_KIT_HOOKS_DIR", "")),
-    ]
-    for c in candidates:
-        if c and (c / "temporal_lib.py").exists():
-            if str(c) not in sys.path:
-                sys.path.insert(0, str(c))
-            try:
-                from temporal_lib import is_real_user_prompt as _shared
-                return _shared
-            except Exception:
-                continue
+def _load_hook_module(name: str):
+    """hooks/<name>.py from the sibling hooks dir, CLAUDE_KIT_HOOKS_DIR or
+    ~/.claude/hooks, loaded by file path. sys.path is never searched, so a
+    file of the same name in the working directory cannot stand in for it."""
+    dirs = [Path(__file__).resolve().parent.parent / "hooks"]
+    configured = os.environ.get("CLAUDE_KIT_HOOKS_DIR", "").strip()
+    if configured:
+        dirs.append(Path(configured).expanduser())
+    dirs.append(Path.home() / ".claude" / "hooks")
+    for d in dirs:
+        if not d.is_absolute():
+            continue
+        path = d / f"{name}.py"
+        if not path.is_file():
+            continue
+        loaded = sys.modules.get(name)
+        loaded_file = getattr(loaded, "__file__", None)
+        if loaded_file and Path(loaded_file).resolve() == path.resolve():
+            return loaded
+        try:
+            spec = importlib.util.spec_from_file_location(f"_kairos_{name}", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+        except Exception:
+            continue
     return None
+
+
+_LIB = _load_hook_module("temporal_lib")
+
+
+def _import_is_real_user_prompt():
+    """Reuse hooks/temporal_lib.is_real_user_prompt when reachable; the inline
+    copy below keeps a standalone server (no hooks beside it) self-contained."""
+    return getattr(_LIB, "is_real_user_prompt", None) if _LIB is not None else None
 
 
 _shared_filter = _import_is_real_user_prompt()
@@ -81,13 +102,13 @@ _shared_filter = _import_is_real_user_prompt()
 
 def _setting_str(name: str, env_var: str, default: str) -> str:
     """Shared config when temporal_lib resolved, else env-or-default."""
-    try:
-        from temporal_lib import setting
-        value = setting(name)
-        if value is not None:
-            return value
-    except Exception:
-        pass
+    if _LIB is not None:
+        try:
+            value = _LIB.setting(name)
+            if value is not None:
+                return value
+        except Exception:
+            pass
     return os.environ.get(env_var, default)
 
 
@@ -131,6 +152,18 @@ def _is_real_user_prompt(event: dict) -> bool:
     return False
 
 
+def _parse_utc(value) -> datetime | None:
+    """An aware timestamp, or None for anything else (a number, a naive time,
+    an unparseable string)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else None
+
+
 def _iter_ring_prompts(days_back: int):
     """Yield (utc_dt, ring_stem) from thread-ring files (adapter harnesses:
     Codex, Grok). Opt-in via KAIROS_PATTERN_SOURCES containing 'ring'."""
@@ -139,24 +172,45 @@ def _iter_ring_prompts(days_back: int):
     ring_dir = state_dir / "thread-rings"
     if not ring_dir.exists():
         return
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days_back)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days_back)
     for ring in ring_dir.glob("*.json"):
         try:
             data = json.loads(ring.read_text(encoding="utf-8"))
-            for item in data.get("timestamps") or []:
-                try:
-                    dt = datetime.fromisoformat(str(item))
-                except Exception:
-                    continue
-                if dt.tzinfo is None or dt < cutoff:
-                    continue
-                yield (dt, f"ring:{ring.stem}")
+            stamps = data.get("timestamps") if isinstance(data, dict) else None
         except Exception:
             continue
+        for item in stamps if isinstance(stamps, list) else []:
+            dt = _parse_utc(item)
+            if dt is None or dt < cutoff or dt > now:
+                continue
+            yield (dt, f"ring:{ring.stem}")
+
+
+def _prompt_from_line(line: str, cutoff: datetime, now: datetime, fallback_id: str):
+    """(utc_dt, session_id) for one transcript line that is a user prompt
+    inside the window, else None. Any oddity in the line skips that line
+    only: a non-object, an unparseable or naive timestamp, a time in the
+    future, a session id that is not a string."""
+    try:
+        e = json.loads(line)
+        if not isinstance(e, dict) or not _is_real_user_prompt(e):
+            return None
+    except Exception:
+        return None
+    dt = _parse_utc(e.get("timestamp"))
+    if dt is None or dt < cutoff or dt > now:
+        return None
+    session_id = e.get("sessionId")
+    if session_id is None or session_id == "":
+        session_id = fallback_id
+    elif not isinstance(session_id, str):
+        return None
+    return (dt, session_id)
 
 
 def _iter_user_prompts(days_back: int):
-    """Yield (utc_dt, session_id) for each real user prompt within the window.
+    """Yield (utc_dt, session_id) for each counted prompt within the window.
 
     Sources: Claude transcripts (always) plus, when KAIROS_PATTERN_SOURCES
     includes 'ring', the thread-ring timestamps written by harness adapters.
@@ -166,34 +220,21 @@ def _iter_user_prompts(days_back: int):
         yield from _iter_ring_prompts(days_back)
     if not PROJECTS_DIR.exists():
         return
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days_back)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days_back)
     for jsonl in PROJECTS_DIR.rglob("*.jsonl"):
-        if "subagents" in jsonl.relative_to(PROJECTS_DIR).parts:
-            continue
         try:
+            if "subagents" in jsonl.relative_to(PROJECTS_DIR).parts:
+                continue
             mtime = datetime.fromtimestamp(jsonl.stat().st_mtime, tz=timezone.utc)
             if mtime < cutoff:
                 continue
             with open(jsonl, "r", encoding="utf-8", errors="replace") as f:
                 for line in f:
-                    try:
-                        e = json.loads(line)
-                    except Exception:
-                        continue
-                    if not isinstance(e, dict) or not _is_real_user_prompt(e):
-                        continue
-                    ts = e.get("timestamp")
-                    if not ts:
-                        continue
-                    try:
-                        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                    except Exception:
-                        continue
-                    if dt < cutoff:
-                        continue
-                    session_id = e.get("sessionId") or jsonl.stem
-                    yield (dt, session_id)
-        except Exception:
+                    found = _prompt_from_line(line, cutoff, now, jsonl.stem)
+                    if found is not None:
+                        yield found
+        except OSError:
             continue
 
 
@@ -324,12 +365,26 @@ def _metric_session_durations(prompts):
     }
 
 
+def _active_spans(sessions):
+    """Sessions as (start, end) spans with overlapping ones merged: the user
+    works in parallel transcripts, and time covered by any session is not
+    idle time."""
+    spans = []
+    for dts in sessions:
+        start, end = dts[0], dts[-1]
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    return spans
+
+
 def _metric_gap_distribution(prompts):
-    sessions_first_last = [(dts[0], dts[-1]) for dts in _split_sessions(prompts)]
+    spans = _active_spans(_split_sessions(prompts))
 
     gaps_min = []
-    for i in range(1, len(sessions_first_last)):
-        gap_s = (sessions_first_last[i][0] - sessions_first_last[i - 1][1]).total_seconds()
+    for i in range(1, len(spans)):
+        gap_s = (spans[i][0] - spans[i - 1][1]).total_seconds()
         if gap_s > 0:
             gaps_min.append(gap_s / 60)
 
@@ -418,7 +473,7 @@ METRICS = {
 def _clamp_days_back(value) -> int:
     try:
         days = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         days = 60
     return max(1, min(days, 365))
 
@@ -426,8 +481,9 @@ def _clamp_days_back(value) -> int:
 def tool_temporal_pattern_query(args: dict) -> dict:
     metric = args.get("metric") or "overview"
     days_back = _clamp_days_back(args.get("days_back", 60))
-    if metric not in METRICS:
-        return {"error": f"unknown metric: {metric}. valid: {sorted(METRICS.keys())}"}
+    if not isinstance(metric, str) or metric not in METRICS:
+        shown = metric[:64] if isinstance(metric, str) else type(metric).__name__
+        return {"error": f"unknown metric: {shown}. valid: {sorted(METRICS.keys())}"}
     prompts = _build_corpus(days_back)
     if not prompts:
         # Every metric would otherwise render zeros as a finding ("very rare
@@ -447,11 +503,13 @@ TOOL_DEFINITIONS = [
         "description": (
             "Query the user's actual temporal activity patterns derived from session transcripts. "
             "Lets Claude calibrate pacing/tone against the user's real rhythm rather than heuristics. "
-            "Counts only prompts the user typed: subagent transcripts, injected context, subagent "
-            "hand-backs and compaction summaries are excluded. "
+            "Counts user-role text events: what the user typed plus what the harness writes in "
+            "the user's name (slash commands, interruption markers); subagent transcripts, "
+            "injected context, subagent hand-backs, compaction summaries, tool results and "
+            "future-dated events are excluded. "
             "Metrics: overview (summary), heatmap_hour (activity by hour-of-day), heatmap_dow "
             "(by day-of-week), session_durations (distribution in minutes), gap_distribution "
-            "(between-session gaps), current_state_vs_baseline (now vs typical for this "
+            "(idle gaps between sessions, overlapping sessions merged), current_state_vs_baseline (now vs typical for this "
             "hour/dow + gap-since-last-prompt). A session is a run of prompts in one transcript "
             "with no idle gap above 30 minutes. days_back defaults to 60 and is clamped to 1-365. "
             "A window with no prompts returns a 'no data' note, not zeros."
@@ -474,6 +532,9 @@ TOOL_DEFINITIONS = [
         },
     }
 ]
+
+
+TOOLS = {"temporal_pattern_query": tool_temporal_pattern_query}
 
 
 # --- MCP protocol support -------------------------------------------------
@@ -502,6 +563,8 @@ SUPPORTED_VERSIONS = KNOWN_VERSIONS
 
 
 def _is_dated_revision(version):
+    if not isinstance(version, str):
+        return False
     parts = version.split("-")
     return (
         len(version) == 10
@@ -520,19 +583,27 @@ def protocol_supported(version):
     for. Anything newer than PROTOCOL_MODERN is still refused: we cannot know
     what it changed, and -32022 with the known list lets the client downgrade
     to something we do understand. ISO dates sort chronologically as strings.
+    A value that is not a string is never supported.
     """
-    return bool(version) and _is_dated_revision(version) and (
+    return _is_dated_revision(version) and (
         PROTOCOL_LEGACY <= version <= PROTOCOL_MODERN
     )
 
 
 SERVER_NAME = "temporal-pattern"
-SERVER_VERSION = "1.2.1"
+SERVER_VERSION = "1.2.2"
 SERVER_INSTRUCTIONS = "Query temporal patterns in this user's own interaction history: session cadence, hour and weekday heatmaps, gap distribution, and current-vs-baseline drift."
 META_PROTOCOL = "io.modelcontextprotocol/protocolVersion"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 CACHE_TTL_MS = 3600000
 ERR_UNSUPPORTED_PROTOCOL = -32022  # renumbered from -32004 in 2026-07-28
+ERR_PARSE = -32700
+ERR_INVALID_REQUEST = -32600
+ERR_METHOD_NOT_FOUND = -32601
+ERR_INTERNAL = -32603
+# One request per line; a longer line is drained and refused, never buffered.
+MAX_LINE_BYTES = 1 << 20
+ECHO_CHARS = 100
 
 
 def _server_info():
@@ -543,9 +614,18 @@ def _requested_version(params):
     """The protocol version a modern client declares on this request.
 
     None means the client declared nothing at all, which is the legacy era --
-    never a mismatch, or we would reject every 2024-11-05 request.
+    never a mismatch, or we would reject every 2024-11-05 request. A `_meta`
+    that is not an object declares nothing.
     """
-    return ((params or {}).get("_meta") or {}).get(META_PROTOCOL)
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if not isinstance(meta, dict):
+        return None
+    return meta.get(META_PROTOCOL)
+
+
+def _echo(value):
+    """A client-supplied value safe to send back: short strings only."""
+    return value[:ECHO_CHARS] if isinstance(value, str) else None
 
 
 def _result(body):
@@ -570,28 +650,41 @@ def _unsupported_version(id_, requested):
         "error": {
             "code": ERR_UNSUPPORTED_PROTOCOL,
             "message": "Unsupported protocol version",
-            "data": {"supported": SUPPORTED_VERSIONS, "requested": requested},
+            "data": {"supported": SUPPORTED_VERSIONS, "requested": _echo(requested)},
         },
     }
 
 
+def _error(id_, code, message):
+    return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
+
+
 def _read_msg():
-    """Next JSON-RPC message, or None at end of input. A blank line, invalid
-    JSON or a payload that is not an object is skipped: only EOF ends the
-    server, since one stray line must not take the tools away mid-session."""
+    """Next (message, error) pair; (None, None) at end of input.
+
+    Blank lines are skipped. A line that is not valid UTF-8 JSON, is longer
+    than MAX_LINE_BYTES, or is not a single JSON object (a batch array, a
+    bare value) yields an error to answer with id null. Only EOF ends the
+    server, since one stray line must not take the tools away mid-session.
+    """
+    stdin = sys.stdin.buffer
     while True:
-        line = sys.stdin.readline()
+        line = stdin.readline(MAX_LINE_BYTES + 1)
         if not line:
-            return None
-        line = line.strip()
-        if not line:
+            return None, None
+        if len(line) > MAX_LINE_BYTES:
+            while line and not line.endswith(b"\n"):
+                line = stdin.readline(MAX_LINE_BYTES + 1)
+            return None, (ERR_INVALID_REQUEST, f"request longer than {MAX_LINE_BYTES} bytes")
+        if not line.strip():
             continue
         try:
-            msg = json.loads(line)
-        except Exception:
-            continue
-        if isinstance(msg, dict):
-            return msg
+            msg = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return None, (ERR_PARSE, "Parse error")
+        if not isinstance(msg, dict):
+            return None, (ERR_INVALID_REQUEST, "Invalid Request: expected one JSON object")
+        return msg, None
 
 
 def _send(obj):
@@ -607,89 +700,112 @@ def _send(obj):
     sys.stdout.flush()
 
 
+def _valid_id(id_):
+    if isinstance(id_, bool):
+        return False
+    if isinstance(id_, float):
+        return id_ - id_ == 0.0  # finite: inf and nan would not serialise as JSON
+    return isinstance(id_, (str, int))
+
+
+def _tool_error(id_, message):
+    return {
+        "jsonrpc": "2.0", "id": id_,
+        "result": {
+            "content": [{"type": "text", "text": json.dumps({"error": message})}],
+            "isError": True,
+        },
+    }
+
+
+def _handle(msg):
+    """Answer one request object; notifications and responses get nothing."""
+    if msg.get("id") is None:
+        return
+    id_ = msg["id"]
+    if not _valid_id(id_):
+        _send(_error(None, ERR_INVALID_REQUEST, "Invalid Request: id must be a string or a number"))
+        return
+    method = msg.get("method")
+    if not isinstance(method, str):
+        _send(_error(id_, ERR_INVALID_REQUEST, "Invalid Request: method must be a string"))
+        return
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        params = {}
+
+    requested = _requested_version(params)
+    if requested is not None and not protocol_supported(requested):
+        _send(_unsupported_version(id_, requested))
+        return
+
+    if method == "server/discover":
+        # MUST-implement in 2026-07-28, and the stdio backward-compat probe:
+        # a modern client sends it first and falls back to initialize on any
+        # error that is not a recognized modern one.
+        _send({"jsonrpc": "2.0", "id": id_, "result": {
+            "supportedVersions": SUPPORTED_VERSIONS,
+            "capabilities": {"tools": {}},
+            "instructions": SERVER_INSTRUCTIONS,
+            "ttlMs": CACHE_TTL_MS,
+            "cacheScope": "public",
+        }})
+    elif method == "initialize":
+        proposed = params.get("protocolVersion")
+        _send({
+            "jsonrpc": "2.0", "id": id_,
+            "result": {
+                "protocolVersion": proposed if protocol_supported(proposed) else PROTOCOL_LEGACY,
+                "capabilities": {"tools": {}},
+                "serverInfo": _server_info(),
+            },
+        })
+    elif method == "ping":
+        _send({"jsonrpc": "2.0", "id": id_, "result": {}})
+    elif method == "tools/list":
+        _send({"jsonrpc": "2.0", "id": id_, "result": {
+            "tools": sorted(TOOL_DEFINITIONS, key=lambda t: t.get("name", "")),
+            "ttlMs": CACHE_TTL_MS,
+            "cacheScope": "public",
+        }})
+    elif method == "tools/call":
+        tool_name = params.get("name")
+        tool_args = params.get("arguments")
+        if not isinstance(tool_args, dict):
+            tool_args = {}
+        handler = TOOLS.get(tool_name) if isinstance(tool_name, str) else None
+        if handler is None:
+            _send(_tool_error(id_, f"unknown tool: {_echo(tool_name)}"))
+            return
+        try:
+            result = handler(tool_args)
+        except Exception as e:
+            _send(_tool_error(id_, str(e)[:500]))
+            return
+        envelope = {"content": [{"type": "text", "text": json.dumps(result)}]}
+        if isinstance(result, dict) and "error" in result:
+            envelope["isError"] = True
+        _send({"jsonrpc": "2.0", "id": id_, "result": envelope})
+    else:
+        _send(_error(id_, ERR_METHOD_NOT_FOUND, f"Method not found: {_echo(method)}"))
+
+
 def main():
     sys.stderr.write(f"{SERVER_NAME}-mcp v{SERVER_VERSION} starting (version range: " + ", ".join(SUPPORTED_VERSIONS) + ")\n")
     sys.stderr.flush()
     while True:
-        msg = _read_msg()
-        if msg is None:
+        msg, err = _read_msg()
+        if msg is None and err is None:
             break
-        method = msg.get("method", "")
-        id_ = msg.get("id")
-        params = msg.get("params")
-        if not isinstance(params, dict):
-            params = {}
-
-        if id_ is None:
+        if err is not None:
+            _send(_error(None, *err))
             continue
-
-        requested = _requested_version(params)
-        if requested is not None and not protocol_supported(requested):
-            _send(_unsupported_version(id_, requested))
-            continue
-
-        if method == "server/discover":
-            # MUST-implement in 2026-07-28, and the stdio backward-compat probe:
-            # a modern client sends it first and falls back to initialize on any
-            # error that is not a recognized modern one.
-            _send({"jsonrpc": "2.0", "id": id_, "result": {
-                "supportedVersions": SUPPORTED_VERSIONS,
-                "capabilities": {"tools": {}},
-                "instructions": SERVER_INSTRUCTIONS,
-                "ttlMs": CACHE_TTL_MS,
-                "cacheScope": "public",
-            }})
-        elif method == "initialize":
-            _send({
-                "jsonrpc": "2.0", "id": id_,
-                "result": {
-                    "protocolVersion": (
-                        params.get("protocolVersion")
-                        if protocol_supported(params.get("protocolVersion"))
-                        else PROTOCOL_LEGACY
-                    ),
-                    "capabilities": {"tools": {}},
-                    "serverInfo": _server_info(),
-                },
-            })
-        elif method == "ping":
-            _send({"jsonrpc": "2.0", "id": id_, "result": {}})
-        elif method == "tools/list":
-            _send({"jsonrpc": "2.0", "id": id_, "result": {
-                "tools": sorted(TOOL_DEFINITIONS, key=lambda t: t.get("name", "")),
-                "ttlMs": CACHE_TTL_MS,
-                "cacheScope": "public",
-            }})
-        elif method == "tools/call":
-            tool_name = params.get("name", "")
-            tool_args = params.get("arguments")
-            if not isinstance(tool_args, dict):
-                tool_args = {}
-            if tool_name != "temporal_pattern_query":
-                _send({
-                    "jsonrpc": "2.0", "id": id_,
-                    "result": {
-                        "content": [{"type": "text", "text": json.dumps({"error": f"unknown tool: {tool_name}"})}],
-                        "isError": True,
-                    },
-                })
-                continue
-            try:
-                result = tool_temporal_pattern_query(tool_args)
-                envelope = {"content": [{"type": "text", "text": json.dumps(result)}]}
-                if isinstance(result, dict) and "error" in result:
-                    envelope["isError"] = True
-                _send({"jsonrpc": "2.0", "id": id_, "result": envelope})
-            except Exception as e:
-                _send({
-                    "jsonrpc": "2.0", "id": id_,
-                    "result": {
-                        "content": [{"type": "text", "text": json.dumps({"error": str(e)})}],
-                        "isError": True,
-                    },
-                })
-        else:
-            _send({"jsonrpc": "2.0", "id": id_, "error": {"code": -32601, "message": f"method not found: {method}"}})
+        try:
+            _handle(msg)
+        except Exception:
+            id_ = msg.get("id")
+            if _valid_id(id_):
+                _send(_error(id_, ERR_INTERNAL, "Internal error"))
 
 
 def cli():

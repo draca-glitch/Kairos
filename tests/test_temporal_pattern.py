@@ -159,3 +159,67 @@ def test_server_process_applies_the_same_rules(pattern):
     body = json.loads(json.loads(proc.stdout.splitlines()[0])["result"]["content"][0]["text"])
     assert body["days_back"] == 1
     assert body["data"]["total_prompts"] == 1
+
+
+# --- 0.14.3: bad lines, odd ids, the future, parallel sessions ---
+
+def test_one_malformed_line_skips_only_itself(pattern):
+    mod, projects = pattern
+    path = projects / "-proj" / "s1.jsonl"
+    good = [event(ago(minutes=m)) for m in (50, 40, 30, 20)]
+    bad = [
+        {"type": "user", "timestamp": 12345, "message": {"role": "user", "content": "x"}},
+        {"type": "user", "timestamp": "2026-01-01T00:00:00", "sessionId": "s1",
+         "message": {"role": "user", "content": "naive"}},
+        {"type": "user", "timestamp": ago(minutes=35).isoformat(), "message": ["not", "a", "dict"]},
+        {"type": "user", "timestamp": ago(minutes=33).isoformat(),
+         "message": {"role": "user", "content": [1, 2, {"type": "text", "text": None}]}},
+    ]
+    write(path, good[:2] + bad + good[2:])
+    with open(path, "ab") as f:
+        f.write(b"\xff\xfe{broken\n")
+        f.write((json.dumps(event(ago(minutes=10))) + "\n").encode())
+    assert query(mod)["data"]["total_prompts"] == 6
+
+
+def test_a_session_id_that_is_not_a_string_is_skipped(pattern):
+    mod, projects = pattern
+    write(projects / "-proj" / "s1.jsonl", [
+        event(ago(minutes=30)),
+        {**event(ago(minutes=20)), "sessionId": {"nested": 1}},
+        {**event(ago(minutes=15)), "sessionId": ["a"]},
+        event(ago(minutes=10)),
+    ])
+    for metric in ("overview", "session_durations", "gap_distribution"):
+        assert "error" not in query(mod, metric), metric
+    assert query(mod)["data"]["total_prompts"] == 2
+
+
+def test_future_dated_prompts_are_ignored(pattern):
+    mod, projects = pattern
+    write(projects / "-proj" / "s1.jsonl", [
+        event(ago(minutes=10)),
+        event(NOW + timedelta(days=3)),
+    ])
+    data = query(mod, "current_state_vs_baseline")["data"]
+    assert data["total_prompts_in_window"] == 1
+    assert data["gap_since_last_prompt_min"] >= 9
+
+
+def test_gaps_merge_parallel_sessions(pattern):
+    """Two transcripts open side by side: the user was not idle between them."""
+    mod, projects = pattern
+    write(projects / "-a" / "a.jsonl", [event(ago(minutes=m), session="a") for m in range(300, 99, -20)])
+    write(projects / "-b" / "b.jsonl", [event(ago(minutes=m), session="b") for m in (250, 240)])
+    write(projects / "-c" / "c.jsonl", [event(ago(minutes=m), session="c") for m in (90, 85)])
+    write(projects / "-d" / "d.jsonl", [event(ago(minutes=m), session="d") for m in (40, 35)])
+    data = query(mod, "gap_distribution")["data"]
+    # a (300-100 min ago) contains b; idle time is a->c (10 min) and c->d (45 min).
+    assert data["between_sessions"] == 2
+    assert data["min_min"] == pytest.approx(10, abs=0.1)
+    assert data["max_min"] == pytest.approx(45, abs=0.1)
+
+
+def test_metric_that_is_not_a_string(pattern):
+    mod, _ = pattern
+    assert "error" in mod.tool_temporal_pattern_query({"metric": ["overview"]})

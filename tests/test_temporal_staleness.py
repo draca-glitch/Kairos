@@ -161,3 +161,51 @@ def test_server_process_reports_the_assumed_cutoff():
     body = json.loads(json.loads(proc.stdout.splitlines()[0])["result"]["content"][0]["text"])
     assert body["cutoff_source"] == "assumed-default"
     assert body["suggestion"] in ("proceed", "qualify")
+
+
+# --- 0.14.3: explicit domains no longer switch inference off ---
+
+def test_general_domain_still_sees_a_volatile_topic(stale):
+    verdict = stale.assess("latest CVE in openssl", "general")
+    assert verdict["domain"] == "security"
+    assert (verdict["risk"], verdict["suggestion"]) == ("high", "web_search")
+    assert verdict["domain_source"] == "explicit+inferred"
+
+
+def test_general_domain_with_a_timeless_topic_stays_low(stale):
+    verdict = stale.assess("boiling point of water", "general")
+    assert verdict["risk"] == "low"
+    assert verdict["domain"] == "general"
+
+
+def test_explicit_domain_keeps_the_higher_risk(stale):
+    assert stale.assess("bitcoin price", "history")["domain"] == "crypto"
+    news = stale.assess("python package", "news")
+    assert news["domain"] == "news" and news["half_life_days"] == 7
+
+
+def test_unrecognised_explicit_domain_falls_back_to_inference(stale):
+    verdict = stale.assess("latest CVE in openssl", "infosec")
+    assert verdict["domain"] == "security"
+    assert verdict["risk"] == "high"
+    assert "infosec" in verdict["domain_note"]
+
+
+def test_cutoff_in_the_future_is_a_warning_not_zero_days(monkeypatch):
+    mod = load(monkeypatch, (date.today() + timedelta(days=30)).isoformat())
+    verdict = mod.assess("latest CVE in openssl", None)
+    assert verdict["days_since_cutoff"] == -30
+    assert verdict["risk"] == "unknown"
+    assert "future" in verdict["cutoff_warning"]
+
+
+def test_echoed_topic_is_capped(stale):
+    verdict = stale.tool_temporal_staleness_audit({"topic": "api " * 5000})
+    assert len(verdict["topic"]) <= stale.TOPIC_ECHO_CHARS
+    assert verdict["topic_truncated"] is True
+
+
+def test_topic_and_domain_that_are_not_strings(stale):
+    assert "error" in stale.tool_temporal_staleness_audit({"topic": ["api"]})
+    verdict = stale.tool_temporal_staleness_audit({"topic": "api version", "domain": {"x": 1}})
+    assert verdict["domain"] == "api"

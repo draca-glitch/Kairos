@@ -15,11 +15,11 @@ _spec.loader.exec_module(fs)
 
 def _result(overdue=0, due_today=0, upcoming=0, mems=0, high=0):
     od = [
-        {"title": f"o{i}", "area": "brf", "priority": "high" if i < high else "low",
+        {"title": f"o{i}", "area": "club", "priority": "high" if i < high else "low",
          "due_date": "2026-05-01", "days_until": -30}
         for i in range(overdue)
     ]
-    dt = [{"title": "dt", "area": "iss", "priority": "high", "due_date": "2026-06-03", "days_until": 0}
+    dt = [{"title": "dt", "area": "work", "priority": "high", "due_date": "2026-06-03", "days_until": 0}
           for _ in range(due_today)]
     up = [{"title": "up", "area": "house", "priority": "low", "due_date": "2026-06-05", "days_until": 2}
           for _ in range(upcoming)]
@@ -64,24 +64,53 @@ def test_expiring_memories_shown():
     assert "3 memory(ies) expiring" in line
 
 
-def test_unavailable_tasks_is_silent():
-    assert fs.render({"tasks": {"available": False}}, widened=False) is None
+def test_unreadable_tasks_print_an_unavailable_marker():
+    line = fs.render({"tasks": {"available": False, "reason": "locked"}}, widened=False)
+    assert line == "[obligations] unavailable: could not read tasks (locked)"
+
+
+def test_unreadable_memories_are_marked_only_when_the_prompt_looks_ahead():
+    r = _result()
+    r["expiring_memories"] = {"available": False, "reason": "missing"}
+    assert fs.render(r, widened=False) is None
+    assert fs.render(r, widened=True) == "[obligations] unavailable: could not read memories (missing)"
+    r = _result(overdue=1)
+    r["expiring_memories"] = {"available": False, "reason": "missing"}
+    assert "memories unreadable" in fs.render(r, widened=True)
+
+
+def test_withheld_memories_are_not_a_failure():
+    r = _result()
+    r["expiring_memories"] = {"available": False, "withheld": True, "note": "x"}
+    assert fs.render(r, widened=True) is None
+
+
+def test_the_line_never_carries_a_task_title_or_area():
+    r = _result(overdue=2, due_today=1, upcoming=1, high=1)
+    for bucket in ("overdue", "due_today", "upcoming"):
+        for t in r["tasks"][bucket]:
+            t["title"] = "SECRET-TITLE"
+            t["area"] = "SECRET-AREA"
+    for widened in (False, True):
+        line = fs.render(r, widened=widened)
+        assert "SECRET" not in line
+        assert line == "[obligations] 2 overdue (1 high) · 1 due today · next: today"
 
 
 def test_overdue_next_uses_least_stale():
     r = _result(overdue=2)
     r["tasks"]["overdue"] = [
-        {"title": "ancient", "area": "iss", "priority": "low", "days_until": -337},
-        {"title": "fresh-miss", "area": "brf", "priority": "high", "days_until": -2},
+        {"title": "ancient", "area": "work", "priority": "low", "days_until": -337},
+        {"title": "fresh-miss", "area": "club", "priority": "high", "days_until": -2},
     ]
     line = fs.render(r, widened=False)
-    assert "next: 'fresh-miss' 2d overdue" in line
-    assert "ancient" not in line
+    assert "next: 2d overdue" in line
+    assert "fresh-miss" not in line and "ancient" not in line
 
 
 def test_upcoming_preferred_over_overdue_even_unwidened():
     line = fs.render(_result(overdue=2, upcoming=1), widened=False)
-    assert "next: 'up' in 2d" in line
+    assert "next: in 2d" in line
     assert "overdue" in line  # counts still lead the line
 
 

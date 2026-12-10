@@ -52,7 +52,12 @@ e.g. `env KAIROS_TASKS_DB=/srv/tasks.db /usr/bin/python3 ...`.
 | `CLAUDE_KIT_STATE_DIR` | `~/.claude/state` | kit state dir (rings live under `thread-rings/`) |
 | `KAIROS_MEMORY_DB` | resolved by the hooks: config `memory_db`, then `MNEMOS_DB`, then the first existing of `~/work/db/memory.db`, `~/work/memory.db` (a store not moved yet) and `~/.mnemos/memory.db`, defaulting to `~/work/db/memory.db` | Mnemos db for the obligations line; set `memory_db` in `~/.config/kairos/config.json` |
 | `KAIROS_TASKS_DB` | config `tasks_db`, else `~/work/db/tasks.db` (or `~/work/tasks.db` if only that exists) | tasks db for the obligations line |
+| `KAIROS_MEMORY_NAMESPACE` | config `memory_namespace`, else `MNEMOS_NAMESPACE`, else none | the one Mnemos namespace the obligations line counts memories from; with none, memories are not read |
+| `KAIROS_PRIVATE_AREAS` | `private-*` | comma-separated globs of task areas never counted or shown |
 | `KAIROS_RING_STALE_SECONDS` | 30 days | prune threshold for abandoned rings |
+
+The `[obligations]` line the adapter forwards carries counts and dates only, never a
+task title or area.
 
 ## Expected behavior
 
