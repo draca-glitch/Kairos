@@ -141,11 +141,15 @@ def memory_namespace() -> str | None:
     """The one Mnemos namespace Layer 5 reads: KAIROS_MEMORY_NAMESPACE, config
     `memory_namespace`, MNEMOS_NAMESPACE, else Mnemos's own default. None
     when the config file exists and cannot be read: the namespace it names
-    is unknown then, and reading `default` in its place would be a guess."""
+    is unknown then, and reading `default` or MNEMOS_NAMESPACE in its place
+    would be a guess. Only KAIROS_MEMORY_NAMESPACE outranks the file."""
+    explicit = os.environ.get("KAIROS_MEMORY_NAMESPACE", "").strip()
+    if explicit:
+        return explicit
+    if config_error():
+        return None
     ns = setting("memory_namespace") or os.environ.get("MNEMOS_NAMESPACE", "").strip()
-    if ns:
-        return ns
-    return None if config_error() else DEFAULT_MEMORY_NAMESPACE
+    return ns or DEFAULT_MEMORY_NAMESPACE
 
 
 def memory_namespace_check() -> dict | None:

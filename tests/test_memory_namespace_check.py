@@ -208,3 +208,64 @@ def test_install_does_not_import_a_module_planted_beside_it(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "planted" not in result.stdout + result.stderr
     assert "alice (1)" in result.stdout
+
+
+# --- 0.15.2: private areas and projects, and MNEMOS_NAMESPACE, on a broken config ---
+
+def _tasks(path: Path):
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT, area TEXT, "
+                 "status TEXT DEFAULT 'pending', priority TEXT DEFAULT 'normal', due_date TEXT, "
+                 "category TEXT)")
+    conn.execute("INSERT INTO tasks(title, area, due_date) VALUES ('t', 'secret-area', date('now','-1 day'))")
+    conn.commit()
+    conn.close()
+
+
+def _break_config(env, monkeypatch):
+    broken = env / "config.json"
+    broken.write_text('{"private_areas": "secret-*", ')
+    monkeypatch.setenv("KAIROS_CONFIG", str(broken))
+    temporal_lib.reset_config_cache()
+
+
+def test_mnemos_namespace_does_not_stand_in_for_a_broken_config(env, monkeypatch):
+    _break_config(env, monkeypatch)
+    monkeypatch.setenv("MNEMOS_NAMESPACE", "bob")
+    assert temporal_lib.memory_namespace() is None
+    _store(env / "memory.db", [("bob", "active")])
+    mems = _server().tool_temporal_future_query({"horizon_days": 7})["expiring_memories"]
+    assert mems["withheld"] and "expiring" not in mems
+
+
+def test_a_broken_config_shows_no_tasks(env, monkeypatch):
+    _tasks(env / "tasks.db")
+    monkeypatch.setenv("KAIROS_TASKS_DB", str(env / "tasks.db"))
+    _break_config(env, monkeypatch)
+    server = _server()
+    result = server.tool_temporal_future_query({"horizon_days": 7})
+    assert result["tasks"]["available"] is False
+    assert result["tasks"]["reason"] == "kairos config unreadable"
+    assert "secret-area" not in str(result)
+    assert "secret-area" not in str(server.tool_temporal_obligations_for({"area": "nope"}))
+
+
+def test_a_broken_config_with_an_environment_namespace_still_hides_projects(env, monkeypatch):
+    _break_config(env, monkeypatch)
+    monkeypatch.setenv("KAIROS_MEMORY_NAMESPACE", "alice")
+    _store(env / "memory.db", [("alice", "active")])
+    mems = _server().tool_temporal_future_query({"horizon_days": 7})["expiring_memories"]
+    assert mems["withheld"] and not mems["available"]
+    monkeypatch.setenv("KAIROS_PRIVATE_PROJECTS", "diary")
+    mems = _server().tool_temporal_future_query({"horizon_days": 7})["expiring_memories"]
+    assert mems["available"] and mems["namespace"] == "alice"
+
+
+def test_the_environment_can_name_private_areas_over_a_broken_config(env, monkeypatch):
+    _tasks(env / "tasks.db")
+    monkeypatch.setenv("KAIROS_TASKS_DB", str(env / "tasks.db"))
+    _break_config(env, monkeypatch)
+    monkeypatch.setenv("KAIROS_PRIVATE_AREAS", "secret-*")
+    result = _server().tool_temporal_future_query({"horizon_days": 7})
+    assert result["tasks"]["available"] is True
+    assert result["tasks"]["counts"]["overdue"] == 0

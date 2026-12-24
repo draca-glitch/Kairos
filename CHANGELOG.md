@@ -8,6 +8,14 @@ The kit is pre-1.0: minor bumps may include incompatible changes when the cost o
 
 Next probable: a controlled with-vs-without-Kairos benchmark on time-shaped reasoning tasks to upgrade the paper's "constitutive" claim from architectural assertion to measured outcome.
 
+## [0.15.2] - 2026-12-24 (a broken config hides, it does not show)
+
+The second half of 0.15.1, from the same review.
+
+### Fixed
+- **Private areas and projects fell back to the defaults on an unreadable config.** `private_areas` and `private_projects` written in a config file that could no longer be read were replaced by the built-in defaults, which would list what the file was written to hide. With a broken config file and no `KAIROS_PRIVATE_AREAS` in the environment, tasks are now unavailable (`could not read the task database (kairos config unreadable)`, which the `[obligations]` hook prints, so a broken file is noticed); without `KAIROS_PRIVATE_PROJECTS`, no memory content is read.
+- **`MNEMOS_NAMESPACE` no longer stands in for a namespace in an unreadable config.** Only `KAIROS_MEMORY_NAMESPACE` outranks the file; with the file broken and that variable unset, the namespace is unknown and nothing is read.
+
 ## [0.15.1] - 2026-12-24 (a broken config is not "no config")
 
 Two findings from a security review of 0.15.0.

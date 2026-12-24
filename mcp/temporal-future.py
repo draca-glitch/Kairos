@@ -26,7 +26,8 @@ Privacy:
   - memories are read only from one namespace: KAIROS_MEMORY_NAMESPACE
     (config `memory_namespace`), else MNEMOS_NAMESPACE, else `default`,
     the namespace Mnemos itself writes to when none is set. A config file
-    that exists and cannot be read gives no fallback: nothing is read. A store that
+    that exists and cannot be read gives no fallback: neither memories nor
+    tasks are read, unless the environment names the setting in question. A store that
     runs under another namespace needs the same name here. A self:*
     namespace is never read. A store without a namespace column is a single-namespace
     store and is read as it is.
@@ -123,6 +124,24 @@ def _setting(name: str, default: str | None = None) -> str | None:
     return value or default
 
 
+CONFIG_UNREADABLE = "kairos config unreadable"
+
+
+def _config_blocks(name: str) -> bool:
+    """True when a privacy setting cannot be known: the config file exists
+    but cannot be read, and the environment does not name the setting. A
+    built-in default on top of a broken file would show what the file was
+    written to hide, so callers read nothing then."""
+    if os.environ.get(f"KAIROS_{name.upper()}", "").strip():
+        return False
+    if _LIB is None:
+        return False
+    try:
+        return bool(_LIB.config_error())
+    except Exception:
+        return True
+
+
 def _list_setting(name: str, default: str) -> list[str]:
     """A comma-separated setting as a list of lowercase globs. The config
     file may hold either a comma string or a JSON list."""
@@ -157,16 +176,10 @@ def _memory_namespace() -> str | None:
     """None when no namespace is named and the config file that might name
     one exists but cannot be read: `default` is a fallback for a missing
     setting, never for an unreadable one."""
+    if _config_blocks("memory_namespace"):
+        return None
     ns = _setting("memory_namespace") or os.environ.get("MNEMOS_NAMESPACE", "").strip()
-    if ns:
-        return ns
-    if _LIB is not None:
-        try:
-            if _LIB.config_error():
-                return None
-        except Exception:
-            return None
-    return DEFAULT_MEMORY_NAMESPACE
+    return ns or DEFAULT_MEMORY_NAMESPACE
 
 
 def _resolve_dbs() -> tuple[Path, Path]:
@@ -304,6 +317,9 @@ def _known_areas() -> tuple[list[str] | None, str | None]:
     conn, reason = _open_ro(tasks_db)
     if conn is None:
         return None, reason
+    if _config_blocks("private_areas"):
+        conn.close()
+        return None, CONFIG_UNREADABLE
     is_private = _private_matcher("private_areas", "private-*")
     try:
         return [a for a in _all_areas(conn) if not is_private(a)], None
@@ -339,6 +355,9 @@ def _query_tasks(area: list[str] | None, horizon_days: int) -> dict:
     conn, reason = _open_ro(tasks_db)
     if conn is None:
         return _unavailable("task", tasks_db, reason)
+    if _config_blocks("private_areas"):
+        conn.close()
+        return _unavailable("task", tasks_db, CONFIG_UNREADABLE)
 
     horizon_end = (date.today() + timedelta(days=horizon_days)).isoformat()
     today_iso = _today_iso()
@@ -428,6 +447,8 @@ def _query_expiring_memories(horizon_days: int) -> dict:
     today_iso = _today_iso()
     horizon_end = (date.today() + timedelta(days=horizon_days)).isoformat()
     namespace = _memory_namespace()
+    if _config_blocks("private_projects"):
+        namespace = None
     is_private = _private_matcher("private_projects", "")
 
     cols = ("SELECT id, valid_until, substr(content, 1, 120) AS preview, project, type "
@@ -442,7 +463,7 @@ def _query_expiring_memories(horizon_days: int) -> dict:
             return _unavailable("memory", memory_db, "wrong schema")
         if "namespace" in columns:
             if namespace is None or namespace.lower().startswith(SELF_NAMESPACE_PREFIX):
-                why = ("the Kairos config file could not be read, so the namespace is unknown"
+                why = ("the Kairos config file could not be read, so what it limits is unknown"
                        if namespace is None else "self:* namespaces are never read")
                 return {"available": False, "withheld": True,
                         "note": f"memory content not read: {why}"}
