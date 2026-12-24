@@ -79,6 +79,17 @@ def test_unreadable_memories_are_marked_only_when_the_prompt_looks_ahead():
     assert "memories unreadable" in fs.render(r, widened=True)
 
 
+def test_a_missing_task_database_is_silent_and_memories_still_show():
+    r = {"tasks": {"available": False, "reason": "missing"}}
+    assert fs.render(r, widened=False) is None
+    assert fs.render(r, widened=True) is None
+    r["expiring_memories"] = {"available": True, "count": 2}
+    assert fs.render(r, widened=False) is None
+    assert "2 memory(ies) expiring" in fs.render(r, widened=True)
+    r = {"tasks": {"available": False, "reason": "locked"}}
+    assert fs.render(r, widened=False) == "[obligations] unavailable: could not read tasks (locked)"
+
+
 def test_withheld_memories_are_not_a_failure():
     r = _result()
     r["expiring_memories"] = {"available": False, "withheld": True, "note": "x"}

@@ -8,6 +8,24 @@ The kit is pre-1.0: minor bumps may include incompatible changes when the cost o
 
 Next probable: a controlled with-vs-without-Kairos benchmark on time-shaped reasoning tasks to upgrade the paper's "constitutive" claim from architectural assertion to measured outcome.
 
+## [0.15.0] - 2026-12-24 (Layer 5 follows Mnemos's default namespace)
+
+Found while bringing a second machine up on 0.14.3: a stock Mnemos beside a
+stock Kairos read no memories until a namespace was written into the config by
+hand, and a machine with no task database got a failure line on every prompt.
+Server versions bump to 1.3.0.
+
+### Changed
+- **The memory namespace falls back to `default`.** Order: `KAIROS_MEMORY_NAMESPACE` (config `memory_namespace`), `MNEMOS_NAMESPACE`, then `default`, the namespace Mnemos itself writes to when none is set. 0.14.3 read no memory content in that last case (`withheld: true`); a stock pair now works without configuration. `withheld` remains for a `self:*` namespace, which is never read. **If your Mnemos runs under another namespace, set the same name in Kairos, and change it in Kairos whenever you change it in Mnemos**: Kairos reads the store directly and cannot ask Mnemos which namespace is in use.
+- **A namespace that holds nothing is pointed out.** When the namespace Kairos reads has no active memories while other namespaces in the same store do (a renamed or never-configured namespace), `expiring_memories` carries a `namespace_note` and `highlights` a line saying so, with the number of other namespaces and never their names. `install.sh` makes the same check after copying and prints a note that does name them, with their counts, for the person at the terminal. No store, an unreadable store or a store without a `namespace` column gives no note, and the check never fails an install: Kairos without Mnemos is a supported setup.
+- **A task database that does not exist is "no tasks".** The `[obligations]` hook printed `unavailable: could not read tasks (missing)` on every prompt on a machine that keeps no task database. It is silent now, and expiring memories are still reported when the prompt looks ahead. A database that exists and cannot be read (locked, unreadable, wrong schema) still prints the line, and the MCP server still reports a missing database in `highlights` when it is asked.
+
+### Added
+- `temporal_lib.memory_namespace()` and `temporal_lib.memory_namespace_check()`, read-only and never creating the store.
+
+### Fixed
+- Tests: `test_temporal_future` no longer reads the caller's own `~/.config/kairos/config.json`; two namespace tests failed on a machine whose config set `memory_namespace`.
+
 ## [0.14.3] - 2026-12-10 (Layer 5 reads only what it should)
 
 A review of the three MCP servers and the obligations hook. Layer 5 now reads

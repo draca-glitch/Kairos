@@ -24,9 +24,10 @@ correct reads, which uses the writer's -wal/-shm files (SQLite creates the
 
 Privacy:
   - memories are read only from one namespace: KAIROS_MEMORY_NAMESPACE
-    (config `memory_namespace`), else MNEMOS_NAMESPACE. With neither set no
-    memory content is read and the result says so. A self:* namespace is
-    never read. A store without a namespace column is a single-namespace
+    (config `memory_namespace`), else MNEMOS_NAMESPACE, else `default`,
+    the namespace Mnemos itself writes to when none is set. A store that
+    runs under another namespace needs the same name here. A self:*
+    namespace is never read. A store without a namespace column is a single-namespace
     store and is read as it is.
   - KAIROS_PRIVATE_AREAS (config `private_areas`, comma-separated globs,
     default `private-*`) hides task areas from every list, count, highlight,
@@ -147,9 +148,13 @@ def _private_matcher(name: str, default: str):
     return is_private
 
 
-def _memory_namespace() -> str | None:
+# What Mnemos calls DEFAULT_NAMESPACE: where it writes when no namespace is set.
+DEFAULT_MEMORY_NAMESPACE = "default"
+
+
+def _memory_namespace() -> str:
     ns = _setting("memory_namespace") or os.environ.get("MNEMOS_NAMESPACE", "").strip()
-    return ns or None
+    return ns or DEFAULT_MEMORY_NAMESPACE
 
 
 def _resolve_dbs() -> tuple[Path, Path]:
@@ -418,19 +423,27 @@ def _query_expiring_memories(horizon_days: int) -> dict:
     day = "local_day(m.valid_until)"
     live = "WHERE m.valid_until IS NOT NULL AND m.status='active'"
     scope_args: list = []
+    other_namespaces = 0
     try:
         columns = _columns(conn, "memories")
         if not columns:
             return _unavailable("memory", memory_db, "wrong schema")
         if "namespace" in columns:
-            if namespace is None or namespace.lower().startswith(SELF_NAMESPACE_PREFIX):
-                why = ("no memory namespace configured (set KAIROS_MEMORY_NAMESPACE or "
-                       "MNEMOS_NAMESPACE)" if namespace is None
-                       else "self:* namespaces are never read")
+            if namespace.lower().startswith(SELF_NAMESPACE_PREFIX):
                 return {"available": False, "withheld": True,
-                        "note": f"memory content not read: {why}"}
+                        "note": "memory content not read: self:* namespaces are never read"}
             live += " AND m.namespace = ?"
             scope_args.append(namespace)
+            # An empty namespace beside populated ones is what a renamed or
+            # never-configured namespace looks like. Counts only: the names
+            # of other namespaces stay out of the result.
+            held = conn.execute("SELECT COUNT(*) FROM memories m WHERE m.status='active' "
+                                "AND m.namespace = ?", [namespace]).fetchone()[0]
+            if not held:
+                other_namespaces = conn.execute(
+                    "SELECT COUNT(DISTINCT m.namespace) FROM memories m WHERE m.status='active' "
+                    "AND m.namespace != ? AND lower(m.namespace) NOT LIKE 'self:%'",
+                    [namespace]).fetchone()[0]
         if "project" in columns:
             projects = [r[0] for r in conn.execute(
                 "SELECT DISTINCT m.project FROM memories m " + live, scope_args).fetchall()]
@@ -484,8 +497,13 @@ def _query_expiring_memories(horizon_days: int) -> dict:
             "note": "active memories already past valid_until; retire or extend them",
         },
     }
-    if namespace is not None and "namespace" in columns:
+    if "namespace" in columns:
         result["namespace"] = namespace
+        if other_namespaces:
+            result["namespace_note"] = (
+                f"namespace '{namespace}' holds no active memories while {other_namespaces} "
+                "other namespace(s) in this store do: set memory_namespace "
+                "(KAIROS_MEMORY_NAMESPACE) to the namespace your Mnemos uses")
     return result
 
 
@@ -518,6 +536,8 @@ def _build_highlights(tasks: dict, mems: dict | None) -> list[str]:
     if mems.get("available"):
         if mems.get("count", 0) > 0:
             out.append(f"{mems['count']} memory(ies) expiring in window")
+        if mems.get("namespace_note"):
+            out.append(mems["namespace_note"])
     elif mems.get("withheld"):
         out.append(mems["note"])
     elif mems.get("error"):
@@ -604,8 +624,8 @@ TOOL_DEFINITIONS = [
             "whose valid_until falls today or later within the horizon; "
             "expiring_memories.expired_active gives the count of active memories already "
             "past valid_until plus the newest few. Memories superseded by a newer one are "
-            "in neither. Memories come from the configured namespace only; with none "
-            "configured, expiring_memories says so and no memory content is returned. "
+            "in neither. Memories come from one namespace only: the configured one, "
+            "else 'default'; the result names it. "
             "Private task areas and memory projects are left out of every list and count. "
             "A source that could not be read is a 'could not read' line in highlights."
         ),
@@ -714,7 +734,7 @@ def protocol_supported(version):
 
 
 SERVER_NAME = "temporal-future"
-SERVER_VERSION = "1.2.2"
+SERVER_VERSION = "1.3.0"
 SERVER_INSTRUCTIONS = "Query future-dated obligations and commitments held in the Mnemos memory store and the task database."
 META_PROTOCOL = "io.modelcontextprotocol/protocolVersion"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"

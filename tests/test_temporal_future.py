@@ -26,6 +26,23 @@ SPEC = importlib.util.spec_from_file_location(
 )
 
 
+_SAVED_CONFIG = None
+
+
+def setUpModule():
+    # The caller's own ~/.config/kairos/config.json must not decide a test.
+    global _SAVED_CONFIG
+    _SAVED_CONFIG = os.environ.get("KAIROS_CONFIG")
+    os.environ["KAIROS_CONFIG"] = "/nonexistent/kairos-config.json"
+
+
+def tearDownModule():
+    if _SAVED_CONFIG is None:
+        os.environ.pop("KAIROS_CONFIG", None)
+    else:
+        os.environ["KAIROS_CONFIG"] = _SAVED_CONFIG
+
+
 def _load_module(tasks_db: Path, memory_db: Path):
     """Reload the module with env vars pointing at fresh sqlite paths."""
     os.environ["KAIROS_TASKS_DB"] = str(tasks_db)
@@ -570,13 +587,11 @@ class TestMemoryNamespace(_EnvCase):
     def _mems(self):
         return self.mod.tool_temporal_future_query({"horizon_days": 7})
 
-    def test_no_namespace_configured_reads_no_memory_content(self):
-        result = self._mems()
-        mems = result["expiring_memories"]
-        self.assertFalse(mems["available"])
-        self.assertTrue(mems["withheld"])
-        self.assertNotIn("expiring", mems)
-        self.assertTrue(any("no memory namespace configured" in h for h in result["highlights"]))
+    def test_no_namespace_configured_reads_the_default_namespace_only(self):
+        mems = self._mems()["expiring_memories"]
+        self.assertTrue(mems["available"])
+        self.assertEqual(mems["namespace"], "default")
+        self.assertEqual([m["preview"] for m in mems["expiring"]], ["default soon"])
 
     def test_configured_namespace_only(self):
         os.environ["KAIROS_MEMORY_NAMESPACE"] = "alice"

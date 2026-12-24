@@ -591,7 +591,7 @@ def protocol_supported(version):
 
 
 SERVER_NAME = "temporal-pattern"
-SERVER_VERSION = "1.2.2"
+SERVER_VERSION = "1.3.0"
 SERVER_INSTRUCTIONS = "Query temporal patterns in this user's own interaction history: session cadence, hour and weekday heatmaps, gap distribution, and current-vs-baseline drift."
 META_PROTOCOL = "io.modelcontextprotocol/protocolVersion"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"

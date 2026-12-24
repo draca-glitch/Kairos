@@ -151,7 +151,7 @@ MCP server exposing `temporal_future_query(horizon_days=7)` and `temporal_obliga
 
 Reads have no side effects: the database is opened through an escaped `file:` URI with `mode=ro` and a 0.25 s busy timeout, and is never created. A WAL database without a `-wal` file beside it has no writer and is opened `immutable`, so no `-wal`/`-shm` files appear; a WAL database whose `-wal` file exists is read through SQLite's normal shared-memory protocol (correct reads while another process writes), which uses that writer's side files.
 
-Privacy. Memories are read from one namespace only: `KAIROS_MEMORY_NAMESPACE` (config `memory_namespace`), else `MNEMOS_NAMESPACE`. With neither set, no memory content is read and `expiring_memories` carries a note saying so (also a `highlights` line). A `self:*` namespace is never read. A store whose `memories` table has no `namespace` column is a single-namespace store and is read as it is. `KAIROS_PRIVATE_AREAS` (config `private_areas`, comma-separated globs, default `private-*`) removes task areas from every list, count, highlight, the known-areas error text and area matching; `KAIROS_PRIVATE_PROJECTS` (config `private_projects`, same form, default empty) does the same for memory projects.
+Privacy. Memories are read from one namespace only: `KAIROS_MEMORY_NAMESPACE` (config `memory_namespace`), else `MNEMOS_NAMESPACE`, else `default` (the namespace Mnemos writes to when none is set). If your Mnemos runs under another namespace, set the same name here, and change it here whenever you change it there: Kairos reads the store directly and cannot ask Mnemos which one is in use. The result names the namespace it read. A `self:*` namespace is never read. A store whose `memories` table has no `namespace` column is a single-namespace store and is read as it is. `KAIROS_PRIVATE_AREAS` (config `private_areas`, comma-separated globs, default `private-*`) removes task areas from every list, count, highlight, the known-areas error text and area matching; `KAIROS_PRIVATE_PROJECTS` (config `private_projects`, same form, default empty) does the same for memory projects.
 
 `counts` are true totals; each task list holds at most 50 rows. A `due_date` or `valid_until` with a time is bucketed by its date (a value with a UTC offset, such as `...Z`, is converted to the local date first). `area` in `temporal_obligations_for` is an exact area name or a run of whole hyphen-separated parts of one (with areas `work-site-a` and `work-site-b`, `work`, `site` and `work-site` select the two, a fragment such as `si` selects nothing; `matched_areas` in the result says which). An area that matches nothing is an error listing the known areas, never an empty result. `expiring_memories.expiring` holds active memories whose `valid_until` falls today or later inside the horizon; `expiring_memories.expired_active` gives the count of active memories already past `valid_until` and the newest five. A memory Mnemos has superseded (an outgoing `evolves` or `superseded_by` link, with `valid_until` set to the day it was replaced) is in neither.
 
@@ -231,7 +231,7 @@ One file, read by every hook, MCP server and harness adapter: `~/.config/kairos/
 | `future_horizon_days` | `7` | Upcoming window for the obligations line |
 | `memory_db` | see below | Mnemos store read for expiring memories |
 | `tasks_db` | `~/work/db/tasks.db` | Task database read for obligations |
-| `memory_namespace` | unset (falls back to `MNEMOS_NAMESPACE`) | The one Mnemos namespace Layer 5 reads; with none, no memory content is read |
+| `memory_namespace` | `MNEMOS_NAMESPACE`, else `default` | The one Mnemos namespace Layer 5 reads. Must match the namespace your Mnemos uses |
 | `private_areas` | `private-*` | Comma-separated globs (or a JSON list) of task areas Layer 5 never shows or counts |
 | `private_projects` | empty | Same for memory projects |
 | `state_dir` | `~/.claude/state` | Routing state, tracker log, thread rings |
@@ -256,7 +256,7 @@ One file, read by every hook, MCP server and harness adapter: `~/.config/kairos/
 | `CLAUDE_TRAINING_CUTOFF` | `2026-01-01` (reported as assumed while unset) | Date staleness MCP measures elapsed days against; set it to the model's real training cutoff |
 | `KAIROS_TASKS_DB` | config `tasks_db`, else `~/work/db/tasks.db` (or `~/work/tasks.db` if only that exists) | Task database read by Layer 5 (temporal-future MCP) |
 | `KAIROS_MEMORY_DB` | see Configuration | Memory database read by Layer 5 for expiring memories |
-| `KAIROS_MEMORY_NAMESPACE` | `MNEMOS_NAMESPACE`, else none (no memory content read) | Env form of `memory_namespace` |
+| `KAIROS_MEMORY_NAMESPACE` | `MNEMOS_NAMESPACE`, else `default` | Env form of `memory_namespace` |
 | `KAIROS_PRIVATE_AREAS` | `private-*` | Env form of `private_areas` (comma-separated globs) |
 | `KAIROS_PRIVATE_PROJECTS` | empty | Env form of `private_projects` |
 | `CLAUDE_KIT_HOOKS_DIR` | unset | Extra absolute hooks directory a standalone MCP server may load `temporal_lib.py` / `keywords.py` from (after its sibling `hooks/`, before `~/.claude/hooks`); never the working directory |

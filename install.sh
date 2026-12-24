@@ -8,6 +8,10 @@
 # stale bytecode. Local preferences are not touched: they live in
 # ~/.config/kairos/config.json (see templates/kairos-config.example.json),
 # which is exactly why a reinstall cannot revert them.
+#
+# Ends with a look at the Mnemos store, if there is one: a note is printed when
+# the namespace Kairos reads is empty while others are not. No store, no note;
+# the check never fails the install.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,3 +32,21 @@ rm -rf "$dst/hooks/__pycache__" "$dst/mcp/__pycache__"
 
 echo "kairos: installed $hooks hooks and $servers MCP servers into $dst"
 echo "kairos: register them from templates/settings.json; preferences go in ~/.config/kairos/config.json"
+
+if command -v python3 >/dev/null 2>&1; then
+    python3 - "$dst/hooks" <<'PY' || true
+import sys
+sys.path.insert(0, sys.argv[1])
+try:
+    import temporal_lib
+    found = temporal_lib.memory_namespace_check()
+except Exception:
+    found = None
+if found:
+    others = ", ".join(f"{name} ({count})" for name, count in sorted(found["others"].items()))
+    print(f"kairos: NOTE: Layer 5 reads Mnemos namespace '{found['namespace']}', which holds no "
+          f"active memories in {found['path']}. That store has: {others}.")
+    print('kairos: set "memory_namespace" in ~/.config/kairos/config.json to the namespace your '
+          "Mnemos uses, and change it there whenever you change it in Mnemos.")
+PY
+fi

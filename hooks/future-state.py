@@ -18,6 +18,8 @@ rides along with every prompt, also through the Grok and Codex adapters,
 which forward it unchanged. A task source that cannot be read prints
 `[obligations] unavailable: could not read tasks (<reason>)` instead of
 silence; an unreadable memory source is marked when the prompt looks ahead.
+A task database that does not exist is not a failed read: it counts as no
+tasks and prints nothing.
 
 The gate is STATE, not keywords. It speaks only when something is actually
 overdue or due today (the case worth surfacing unprompted), which makes it
@@ -95,7 +97,11 @@ def render(result: dict, widened: bool) -> str | None:
     mems = result.get("expiring_memories", {})
     mems_failed = not mems.get("available") and not mems.get("withheld") and bool(mems)
     if not tasks.get("available"):
-        return f"[obligations] unavailable: could not read tasks ({tasks.get('reason') or 'error'})"
+        # No task database at all means no task store is in use here: that
+        # is "no tasks". Memories are still reported.
+        if tasks.get("reason") != "missing":
+            return f"[obligations] unavailable: could not read tasks ({tasks.get('reason') or 'error'})"
+        tasks = {}
     counts = tasks.get("counts", {})
     overdue = counts.get("overdue", 0)
     due_today = counts.get("due_today", 0)

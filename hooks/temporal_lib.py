@@ -116,6 +116,58 @@ def memory_db_path() -> Path:
                             home / ".mnemos" / "memory.db"))
 
 
+# What Mnemos calls DEFAULT_NAMESPACE: where it writes when no namespace is set.
+DEFAULT_MEMORY_NAMESPACE = "default"
+
+
+def memory_namespace() -> str:
+    """The one Mnemos namespace Layer 5 reads: KAIROS_MEMORY_NAMESPACE, config
+    `memory_namespace`, MNEMOS_NAMESPACE, else Mnemos's own default."""
+    ns = setting("memory_namespace") or os.environ.get("MNEMOS_NAMESPACE", "").strip()
+    return ns or DEFAULT_MEMORY_NAMESPACE
+
+
+def memory_namespace_check() -> dict | None:
+    """Does the namespace Kairos reads hold anything in the store it reads?
+
+    Returns None when there is nothing to say: no memory store (Kairos runs
+    fine without Mnemos), a store that cannot be read, a store without a
+    namespace column, or a namespace that holds active memories. Otherwise
+    {"namespace", "path", "others": {name: active count}} for a namespace
+    that is empty while other namespaces are not, which is what a renamed
+    or never-configured namespace looks like. self:* namespaces are never
+    counted. Opens the store read-only and never creates it.
+    """
+    import sqlite3
+    from urllib.parse import quote
+    namespace = memory_namespace()
+    try:
+        path = memory_db_path().expanduser().resolve()
+        if not path.is_file() or path.stat().st_size == 0:
+            return None
+        conn = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=0.25)
+    except (OSError, sqlite3.Error):
+        return None
+    try:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
+        if "namespace" not in columns:
+            return None
+        active = " WHERE status='active'" if "status" in columns else ""
+        counts = {str(r[0]): r[1] for r in conn.execute(
+            f"SELECT namespace, COUNT(*) FROM memories{active} GROUP BY namespace").fetchall()
+            if r[0] is not None and not str(r[0]).lower().startswith("self:")}
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if counts.get(namespace, 0) > 0:
+        return None
+    others = {k: v for k, v in counts.items() if k != namespace}
+    if not others:
+        return None
+    return {"namespace": namespace, "path": str(path), "others": others}
+
+
 def tasks_db_path() -> Path:
     explicit = setting("tasks_db")
     if explicit:

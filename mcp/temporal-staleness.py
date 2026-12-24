@@ -460,7 +460,7 @@ def protocol_supported(version):
 
 
 SERVER_NAME = "temporal-staleness"
-SERVER_VERSION = "1.2.2"
+SERVER_VERSION = "1.3.0"
 SERVER_INSTRUCTIONS = "Audit whether time-volatile claims in context may be stale relative to the assistant's training cutoff."
 META_PROTOCOL = "io.modelcontextprotocol/protocolVersion"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
