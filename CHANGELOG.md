@@ -8,6 +8,16 @@ The kit is pre-1.0: minor bumps may include incompatible changes when the cost o
 
 Next probable: a controlled with-vs-without-Kairos benchmark on time-shaped reasoning tasks to upgrade the paper's "constitutive" claim from architectural assertion to measured outcome.
 
+## [0.15.4] - 2026-12-24 (bad numbers and odd session ids)
+
+Two defects noticed during the 0.15.3 fixes, and the same two classes looked for everywhere else. The MCP servers are unchanged and stay at 1.3.1.
+
+### Fixed
+- **A bad log setting stopped the tracker.** `CLAUDE_KIT_LOG_ROTATE_BYTES=10MB`, or any other value of it or `CLAUDE_KIT_LOG_KEEP_ROTATIONS` that is not a whole number, raised at import, and no tool call was logged. Such a value means the default now. The size is kept between 64 KB and 1 GB and the number of rotated logs between 1 and 100: a size of zero or less rotated on every call and soon left only the last few records.
+- **A session id was used as a file pattern.** `find_transcript` put it into a glob, so an id containing `*`, `?` or `[` matched the transcript of another session, `../` reached files outside `~/.claude/projects`, and an absolute path raised. The id is compared with the file names now.
+- **`ring_stale_seconds` of zero or less deleted the rings of live threads** each time another thread recorded a prompt, and a very large value raised after the ring was written. It is kept between one hour and ten years.
+- **A very large `CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS` broke the state line** of a new session. It is kept between zero and ten years.
+
 ## [0.15.3] - 2026-12-24 (fail closed, and only this session)
 
 Eleven findings from an audit of 0.15.2. Server versions bump to 1.3.1.

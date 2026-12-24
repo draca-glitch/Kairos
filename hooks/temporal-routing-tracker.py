@@ -42,10 +42,16 @@ try:
     STATE_DIR = _state_dir()
 except Exception:
     STATE_DIR = Path(os.environ.get("CLAUDE_KIT_STATE_DIR", str(Path.home() / ".claude" / "state")))
+try:
+    from temporal_lib import env_int
+except Exception:
+    def env_int(name: str, default: int, low: int, high: int) -> int:
+        return default
+
 STATE_FILE = STATE_DIR / "temporal-routing-state.json"
 LOG_FILE = STATE_DIR / "temporal-routing-log.jsonl"
-LOG_ROTATE_BYTES = int(os.environ.get("CLAUDE_KIT_LOG_ROTATE_BYTES", str(10 * 1024 * 1024)))
-LOG_KEEP_ROTATIONS = int(os.environ.get("CLAUDE_KIT_LOG_KEEP_ROTATIONS", "3"))
+LOG_ROTATE_BYTES = env_int("CLAUDE_KIT_LOG_ROTATE_BYTES", 10 * 1024 * 1024, 64 * 1024, 1024 ** 3)
+LOG_KEEP_ROTATIONS = env_int("CLAUDE_KIT_LOG_KEEP_ROTATIONS", 3, 1, 100)
 
 
 def rotate_if_oversized() -> None:

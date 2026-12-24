@@ -241,7 +241,7 @@ One file, read by every hook, MCP server and harness adapter: `~/.config/kairos/
 | `private_projects` | empty | Same for memory projects |
 | `state_dir` | `~/.claude/state` | Routing state, tracker log, thread rings |
 | `history_backend` | `transcript` | `transcript` (Claude Code) or `ring` (adapter harnesses) |
-| `ring_stale_seconds` | `2592000` (30d) | Prune threshold for abandoned thread rings |
+| `ring_stale_seconds` | `2592000` (30d) | Prune threshold for abandoned thread rings, from 3600 (1h) to 315360000 (ten years). A value outside the range is moved to its nearest end; one that is not a whole number means the default |
 | `pattern_sources` | `transcripts` | Add `ring` to include adapter-harness prompts in Layer 4 |
 | `logged_only_suggests` | `temporal_future_query-first,temporal_staleness_audit-first` | Advisories kept in the log but not emitted |
 
@@ -255,9 +255,9 @@ One file, read by every hook, MCP server and harness adapter: `~/.config/kairos/
 | `KAIROS_FUTURE_INJECT` / `KAIROS_STALENESS_INJECT` | `1` | Env form of `future_inject` / `staleness_inject` (`0` disables) |
 | `KAIROS_FUTURE_HORIZON_DAYS` | `7` | Env form of `future_horizon_days` |
 | `CLAUDE_KIT_STATE_DIR` | `~/.claude/state/` | Where routing state file and tracker log live; when set, also the `time.sh` date markers |
-| `CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS` | `14400` (4h) | How old a transcript under another file name may be and still be searched for this session's id. A value that is not a whole number means the default |
-| `CLAUDE_KIT_LOG_ROTATE_BYTES` | `10485760` (10 MB) | When tracker log rotates |
-| `CLAUDE_KIT_LOG_KEEP_ROTATIONS` | `3` | How many rotated logs to keep before deletion |
+| `CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS` | `14400` (4h) | How old a transcript under another file name may be and still be searched for this session's id, from 0 to 315360000 (ten years). A value that is not a whole number means the default |
+| `CLAUDE_KIT_LOG_ROTATE_BYTES` | `10485760` (10 MB) | When tracker log rotates, from 65536 (64 KB) to 1073741824 (1 GB). A value outside the range is moved to its nearest end; one that is not a whole number means the default |
+| `CLAUDE_KIT_LOG_KEEP_ROTATIONS` | `3` | How many rotated logs to keep before deletion, from 1 to 100, with the same rules |
 | `CLAUDE_TRAINING_CUTOFF` | `2026-01-01` (reported as assumed while unset) | Date staleness MCP measures elapsed days against; set it to the model's real training cutoff |
 | `KAIROS_TASKS_DB` | config `tasks_db`, else `~/work/db/tasks.db` (or `~/work/tasks.db` if only that exists) | Task database read by Layer 5 (temporal-future MCP) |
 | `KAIROS_MEMORY_DB` | see Configuration | Memory database read by Layer 5 for expiring memories |

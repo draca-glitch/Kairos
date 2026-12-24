@@ -18,18 +18,29 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-def _env_int(name: str, default: int) -> int:
+TEN_YEARS_SECONDS = 3650 * 86400
+
+
+def _bounded_int(raw: str | None, default: int, low: int, high: int) -> int:
+    """`raw` as a whole number within [low, high], or `default` when it is
+    not a whole number."""
     try:
-        return int(os.environ.get(name, ""))
-    except ValueError:
+        value = int(raw)
+    except (TypeError, ValueError):
         return default
+    return max(low, min(value, high))
+
+
+def env_int(name: str, default: int, low: int, high: int) -> int:
+    return _bounded_int(os.environ.get(name), default, low, high)
 
 
 # How old a transcript under another file name may be and still be searched
 # for this session's id (see find_transcript). Defaults to 4h so an ordinary
 # work pause does not degrade to "session-start". Override via env when
 # running headless/long-idle sessions.
-TRANSCRIPT_MAX_IDLE_SECONDS = _env_int("CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS", 14400)
+TRANSCRIPT_MAX_IDLE_SECONDS = env_int("CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS", 14400,
+                                      0, TEN_YEARS_SECONDS)
 
 # Fixed English tuple; strftime %a is locale-dependent and the injected line
 # must be stable for downstream parsing regardless of server locale.
@@ -311,16 +322,18 @@ def find_transcript(payload: dict | None = None) -> Path | None:
     # Codex without adapter); no transcript here is known to be its own.
     if not session_id:
         return None
-    for jsonl in home.rglob(f"{session_id}.jsonl"):
-        if not is_subagent_transcript(jsonl, home):
+    # The id comes from outside: it is compared with file names, never put
+    # into a glob pattern or a path.
+    transcripts = [p for p in home.rglob("*.jsonl") if not is_subagent_transcript(p, home)]
+    for jsonl in transcripts:
+        if jsonl.name == f"{session_id}.jsonl":
             return jsonl
 
     # The file may have been renamed or rotated. Another file counts only if
     # its own events carry this session id: being the newest proves nothing,
     # and a new session would take over the cadence of a concurrent one.
     cutoff = time.time() - TRANSCRIPT_MAX_IDLE_SECONDS
-    recent = [(m, p) for p in home.rglob("*.jsonl")
-              if not is_subagent_transcript(p, home) and (m := _mtime(p)) > cutoff]
+    recent = [(m, p) for p in transcripts if (m := _mtime(p)) > cutoff]
     recent.sort(key=lambda item: item[0], reverse=True)
     for _, candidate in recent[:FALLBACK_FILES]:
         if _tail_belongs_to(candidate, session_id):
@@ -346,10 +359,8 @@ RING_DIR_NAME = "thread-rings"
 
 
 def ring_stale_seconds() -> int:
-    try:
-        return int(setting("ring_stale_seconds", str(30 * 86400)))
-    except ValueError:
-        return 30 * 86400
+    # At least an hour: zero or less would prune the rings of live threads.
+    return _bounded_int(setting("ring_stale_seconds"), 30 * 86400, 3600, TEN_YEARS_SECONDS)
 
 
 def history_backend() -> str:
