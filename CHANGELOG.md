@@ -10,7 +10,7 @@ Next probable: a controlled with-vs-without-Kairos benchmark on time-shaped reas
 
 ## [0.15.4] - 2026-12-24 (bad numbers and odd session ids)
 
-Two defects noticed during the 0.15.3 fixes, and the same two classes looked for everywhere else. The MCP servers are 1.3.2.
+Two defects noticed during the 0.15.3 fixes, and the same two classes looked for everywhere else. Server versions bump to 1.3.2.
 
 ### Fixed
 - **A bad log setting stopped the tracker.** `CLAUDE_KIT_LOG_ROTATE_BYTES=10MB`, or any other value of it or `CLAUDE_KIT_LOG_KEEP_ROTATIONS` that is not a whole number, raised at import, and no tool call was logged. Such a value means the default now. The size is kept between 64 KB and 1 GB and the number of rotated logs between 1 and 100: a size of zero or less rotated on every call and soon left only the last few records.
