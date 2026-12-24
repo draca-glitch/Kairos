@@ -43,6 +43,7 @@ Usage in settings.json:
 """
 
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
@@ -147,12 +148,24 @@ def render(result: dict, widened: bool) -> str | None:
     return "[obligations] " + " · ".join(parts) if parts else None
 
 
+def prompt_text(raw: str) -> str:
+    """The decoded prompt. The raw payload would match keywords in other
+    fields (cwd) and miss those that JSON escapes."""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return ""
+    prompt = payload.get("prompt") if isinstance(payload, dict) else None
+    return prompt if isinstance(prompt, str) else ""
+
+
 def main() -> int:
     try:
         raw = sys.stdin.read()
     except Exception:
         raw = ""
-    if "<task-notification>" in raw:
+    prompt = prompt_text(raw)
+    if "<task-notification>" in prompt:
         return 0
     if not inject_enabled():
         return 0
@@ -161,7 +174,7 @@ def main() -> int:
         mod = load_future_module()
         if mod is None:
             return 0
-        widened = bool(FORWARD_KEYWORDS.search(raw))
+        widened = bool(FORWARD_KEYWORDS.search(prompt))
         result = mod.tool_temporal_future_query({"horizon_days": horizon_days()})
         line = render(result, widened)
         if line:

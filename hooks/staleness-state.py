@@ -38,21 +38,18 @@ Usage in settings.json:
 
 import importlib.util
 import json
-import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from keywords import R7_TRIGGER_KEYWORDS
+from keywords import R7_TRIGGER_KEYWORDS, trigger_regex
 from temporal_lib import setting_bool
 
 
 def inject_enabled() -> bool:
     return setting_bool("staleness_inject", True)
 
-TRIGGER_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(kw) for kw in R7_TRIGGER_KEYWORDS) + r")\b"
-)
+TRIGGER_RE = trigger_regex(R7_TRIGGER_KEYWORDS)
 
 # Context window around the matched keyword handed to domain inference; the
 # bare keyword alone ("api") under-determines the domain.

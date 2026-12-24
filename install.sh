@@ -4,8 +4,9 @@
 # Usage: ./install.sh [CLAUDE_HOME]        default: ~/.claude
 #
 # Copies every file under hooks/ and mcp/ (the hooks import each other by
-# path, so a partial copy breaks silently), marks them executable, and clears
-# stale bytecode. Local preferences are not touched: they live in
+# path, so a partial copy breaks silently), marks the copies executable, and
+# clears stale bytecode. An installed file whose content differs is replaced
+# and named in the output. Local preferences are not touched: they live in
 # ~/.config/kairos/config.json (see templates/kairos-config.example.json),
 # which is exactly why a reinstall cannot revert them.
 #
@@ -18,19 +19,33 @@ here=$(cd "$(dirname "$0")" && pwd)
 dst=${1:-$HOME/.claude}
 
 mkdir -p "$dst/hooks" "$dst/mcp"
-hooks=0; servers=0
+hooks=0; servers=0; replaced=""
+
+install_file() {
+    local src=$1 target=$2/${1##*/}
+    if [ -L "$target" ] && [ ! -e "$target" ]; then
+        rm -f "$target"
+    elif [ "$src" -ef "$target" ]; then
+        return 0
+    elif [ -e "$target" ] && ! cmp -s "$src" "$target"; then
+        replaced="$replaced ${2##*/}/${1##*/}"
+    fi
+    cp "$src" "$target"
+    chmod +x "$target"
+}
+
 for f in "$here"/hooks/*.py "$here"/hooks/*.sh; do
     [ -f "$f" ] || continue
-    cp "$f" "$dst/hooks/"; hooks=$((hooks + 1))
+    install_file "$f" "$dst/hooks"; hooks=$((hooks + 1))
 done
 for f in "$here"/mcp/*.py; do
     [ -f "$f" ] || continue
-    cp "$f" "$dst/mcp/"; servers=$((servers + 1))
+    install_file "$f" "$dst/mcp"; servers=$((servers + 1))
 done
-chmod +x "$dst"/hooks/*.sh "$dst"/hooks/*.py "$dst"/mcp/*.py
 rm -rf "$dst/hooks/__pycache__" "$dst/mcp/__pycache__"
 
 echo "kairos: installed $hooks hooks and $servers MCP servers into $dst"
+[ -z "$replaced" ] || echo "kairos: replaced files whose content differed (an older version or a local edit):$replaced"
 echo "kairos: register them from templates/settings.json; preferences go in ~/.config/kairos/config.json"
 
 if command -v python3 >/dev/null 2>&1; then

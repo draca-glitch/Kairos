@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "hooks"))
 import temporal_lib  # noqa: E402
 
-KEYS = ("KAIROS_MEMORY_NAMESPACE", "MNEMOS_NAMESPACE", "KAIROS_MEMORY_DB", "MNEMOS_DB",
+KEYS = ("KAIROS_CONFIG", "KAIROS_MEMORY_NAMESPACE", "MNEMOS_NAMESPACE", "KAIROS_MEMORY_DB", "MNEMOS_DB",
         "KAIROS_TASKS_DB")
 
 
@@ -40,7 +40,7 @@ def _store(path: Path, rows, namespaced=True):
 def env(tmp_path, monkeypatch):
     for key in KEYS:
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("KAIROS_CONFIG", str(tmp_path / "no-config.json"))
+    monkeypatch.delenv("KAIROS_CONFIG", raising=False)
     monkeypatch.setenv("KAIROS_MEMORY_DB", str(tmp_path / "memory.db"))
     monkeypatch.setenv("HOME", str(tmp_path))
     temporal_lib.reset_config_cache()
@@ -125,7 +125,7 @@ def test_the_server_is_quiet_when_the_namespace_is_populated(env):
 
 def _install(home: Path, extra_env=None):
     environ = {k: v for k, v in os.environ.items() if k not in KEYS}
-    environ.update(HOME=str(home), KAIROS_CONFIG=str(home / "no-config.json"))
+    environ.update(HOME=str(home))
     environ.update(extra_env or {})
     return subprocess.run([str(ROOT / "install.sh"), str(home / ".claude")],
                           capture_output=True, text=True, timeout=60, env=environ)
@@ -201,8 +201,7 @@ def test_install_does_not_import_a_module_planted_beside_it(tmp_path):
     db = tmp_path / "memory.db"
     _store(db, [("alice", "active")])
     environ = {k: v for k, v in os.environ.items() if k not in KEYS}
-    environ.update(HOME=str(tmp_path), KAIROS_CONFIG=str(tmp_path / "no-config.json"),
-                   KAIROS_MEMORY_DB=str(db), PYTHONPATH=str(work))
+    environ.update(HOME=str(tmp_path), KAIROS_MEMORY_DB=str(db), PYTHONPATH=str(work))
     result = subprocess.run([str(ROOT / "install.sh"), str(tmp_path / ".claude")],
                             capture_output=True, text=True, timeout=60, env=environ, cwd=work)
     assert result.returncode == 0, result.stderr

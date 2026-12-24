@@ -49,13 +49,14 @@ def test_context_window_is_cut_at_word_boundaries():
     assert ss.context_window("short api text", 6, 9) == "short api text"
 
 
-def test_hook_carries_the_audit_changes(monkeypatch, capsys):
+def test_hook_carries_the_audit_changes(monkeypatch, capsys, tmp_path):
     """Unknown domain caps at qualify, and an unset cutoff is labelled."""
     import io
     import json
     monkeypatch.delenv("CLAUDE_TRAINING_CUTOFF", raising=False)
     monkeypatch.delenv("KAIROS_STALENESS_INJECT", raising=False)
-    monkeypatch.setenv("KAIROS_CONFIG", "/nonexistent/kairos-config.json")
+    (tmp_path / "config.json").write_text("{}")
+    monkeypatch.setenv("KAIROS_CONFIG", str(tmp_path / "config.json"))
     import temporal_lib
     temporal_lib.reset_config_cache()
     # "sdk" is an R7 trigger with no domain mapping; "therapist" must not map to api.

@@ -70,6 +70,8 @@ Parses the last 20 real user prompts from the current session JSONL (filtering o
 
 Pure stdlib Python, no extra dependencies. Same task-notification filter as `time.sh`, so background-task completions don't trigger spurious refreshes.
 
+The first prompt of a session comes before Claude Code has written its transcript, and reads `phase=session-start`. Another transcript is used only when its own events carry this session's id (a renamed file), never because it is the newest one.
+
 Shared primitives live in `hooks/temporal_lib.py` (transcript discovery, gap classification, cadence/phase logic) so siblings like `temporal-routing.py` can reuse them without duplication.
 
 ## Temporal routing (Layer 6)
@@ -90,7 +92,7 @@ Eight deterministic rules v0:
 | phase=session-start | suggest read-CLAUDE.md-first |
 | cadence=reflective-pace AND prompt > 200 chars | suggest write-longer-reasoning-prose |
 | time-of-day=late-night AND resumed-after-* cadence | suggest confirm-before-destructive |
-| prompt mentions time-volatile-tech keyword | suggest temporal_staleness_audit-first (R7, Layer 3 integration) |
+| prompt mentions time-volatile-tech keyword (whole words, plurals and forms such as `deprecated` or `vulnerabilities` included) | suggest temporal_staleness_audit-first (R7, Layer 3 integration) |
 | prompt mentions forward-time concept | suggest temporal_future_query-first (R8, Layer 5 integration) |
 
 Companion `hooks/temporal-routing-tracker.py` is a `PostToolUse` hook that records every tool call alongside the advisory in force at the time (in `$CLAUDE_KIT_STATE_DIR/temporal-routing-log.jsonl`), so adherence statistics can be computed offline. This is the falsifiability layer: with vs without temporal-aware routing should produce measurably different tool-sequence distributions. Run `./analyze-routing-adherence.py` against the log to compute per-advisory adherence rates.
@@ -151,9 +153,11 @@ MCP server exposing `temporal_future_query(horizon_days=7)` and `temporal_obliga
 
 Reads have no side effects: the database is opened through an escaped `file:` URI with `mode=ro` and a 0.25 s busy timeout, and is never created. A WAL database without a `-wal` file beside it has no writer and is opened `immutable`, so no `-wal`/`-shm` files appear; a WAL database whose `-wal` file exists is read through SQLite's normal shared-memory protocol (correct reads while another process writes), which uses that writer's side files.
 
-Privacy. Memories are read from one namespace only: `KAIROS_MEMORY_NAMESPACE` (config `memory_namespace`), else `MNEMOS_NAMESPACE`, else `default` (the namespace Mnemos writes to when none is set). If your Mnemos runs under another namespace, set the same name here, and change it here whenever you change it there: Kairos reads the store directly and cannot ask Mnemos which one is in use. The result names the namespace it read. A config file that exists and cannot be read or parsed gives no fallback for a privacy setting: without `KAIROS_MEMORY_NAMESPACE` and `KAIROS_PRIVATE_PROJECTS` in the environment no memory content is read, and without `KAIROS_PRIVATE_AREAS` no tasks are (`could not read the task database (kairos config unreadable)`). A `self:*` namespace is never read. A store whose `memories` table has no `namespace` column is a single-namespace store and is read as it is. `KAIROS_PRIVATE_AREAS` (config `private_areas`, comma-separated globs, default `private-*`) removes task areas from every list, count, highlight, the known-areas error text and area matching; `KAIROS_PRIVATE_PROJECTS` (config `private_projects`, same form, default empty) does the same for memory projects.
+Privacy. Memories are read from one namespace only: `KAIROS_MEMORY_NAMESPACE` (config `memory_namespace`), else `MNEMOS_NAMESPACE`, else `default` (the namespace Mnemos writes to when none is set). If your Mnemos runs under another namespace, set the same name here, and change it here whenever you change it there: Kairos reads the store directly and cannot ask Mnemos which one is in use. The result names the namespace it read. A config file that cannot be used gives no fallback for a privacy setting. That covers a file that cannot be read or parsed, a dangling symlink (a config on a share that is not mounted), a `KAIROS_CONFIG` that names a missing file, and a server that cannot find `temporal_lib.py`; only a default path where nothing exists counts as "no config". Then, without `KAIROS_MEMORY_NAMESPACE` and `KAIROS_PRIVATE_PROJECTS` in the environment no memory content is read, and without `KAIROS_PRIVATE_AREAS` no tasks are (`could not read the task database (kairos config unreadable)`). The conventional database locations are not tried either: `KAIROS_TASKS_DB` and `KAIROS_MEMORY_DB` must name them. A `self:*` namespace is never read. A store whose `memories` table has no `namespace` column is a single-namespace store and is read as it is. `KAIROS_PRIVATE_AREAS` (config `private_areas`, comma-separated globs, default `private-*`) removes task areas from every list, count, highlight, the known-areas error text and area matching; `KAIROS_PRIVATE_PROJECTS` (config `private_projects`, same form, default empty) does the same for memory projects. In the config file both take a string or a list of strings: a value of another type withholds the tasks or the memories it was meant to limit, a blank one means the default, and an empty list `[]` means nothing is private.
 
-`counts` are true totals; each task list holds at most 50 rows. A `due_date` or `valid_until` with a time is bucketed by its date (a value with a UTC offset, such as `...Z`, is converted to the local date first). `area` in `temporal_obligations_for` is an exact area name or a run of whole hyphen-separated parts of one (with areas `work-site-a` and `work-site-b`, `work`, `site` and `work-site` select the two, a fragment such as `si` selects nothing; `matched_areas` in the result says which). An area that matches nothing is an error listing the known areas, never an empty result. `expiring_memories.expiring` holds active memories whose `valid_until` falls today or later inside the horizon; `expiring_memories.expired_active` gives the count of active memories already past `valid_until` and the newest five. A memory Mnemos has superseded (an outgoing `evolves` or `superseded_by` link, with `valid_until` set to the day it was replaced) is in neither.
+Titles, areas and previews are stored data, not instructions, and the tool descriptions say so. They are returned on one line without control or invisible formatting characters, titles and previews capped at 200 characters and areas at 64. A result is held under 60,000 characters by leaving rows out, which `truncated` then says; `counts` stay true. The two database paths are resolved independently: one that cannot be resolved is reported as `bad path` and does not affect the other.
+
+`counts` are true totals; each task list holds at most 50 rows. A `due_date` or `valid_until` with a time is bucketed by its date (a value with a UTC offset, such as `...Z`, is converted to the local date first). `area` in `temporal_obligations_for` is an exact area name or a run of whole hyphen-separated parts of one (with areas `work-site-a` and `work-site-b`, `work`, `site` and `work-site` select the two, a fragment such as `si` selects nothing; `matched_areas` in the result says which). An area that matches nothing is an error listing the known areas (at most 50), never an empty result. `expiring_memories.expiring` holds active memories whose `valid_until` falls today or later inside the horizon; `expiring_memories.expired_active` gives the count of active memories already past `valid_until` and the newest five. A memory Mnemos has superseded (an outgoing `evolves` or `superseded_by` link, with `valid_until` set to the day it was replaced) is in neither.
 
 The `[obligations]` injection (`hooks/future-state.py`) carries counts and dates only, never a task title or area, for example `[obligations] 2 overdue (1 high) · 1 due today · next: today`. When the task database cannot be read it prints `[obligations] unavailable: could not read tasks (<reason>)` instead of staying silent.
 
@@ -171,7 +175,8 @@ The `highlights` list is the model's quick-attention layer: one-liners like `"3 
 ```bash
 # 1. Install every hook and MCP server (copies hooks/ and mcp/ into ~/.claude,
 #    marks them executable). Re-run it to upgrade; it never touches your
-#    preferences, which live in ~/.config/kairos/config.json.
+#    preferences, which live in ~/.config/kairos/config.json, and it names
+#    the installed files it replaced because their content differed.
 ./install.sh
 
 # 2. Merge the UserPromptSubmit and PostToolUse entries from
@@ -246,11 +251,11 @@ One file, read by every hook, MCP server and harness adapter: `~/.config/kairos/
 
 | Variable | Default | What |
 |---|---|---|
-| `KAIROS_CONFIG` | `~/.config/kairos/config.json` | Where the configuration file lives |
+| `KAIROS_CONFIG` | `~/.config/kairos/config.json` | Where the configuration file lives. When set, the file must exist: a missing one is a config error, not "no config" |
 | `KAIROS_FUTURE_INJECT` / `KAIROS_STALENESS_INJECT` | `1` | Env form of `future_inject` / `staleness_inject` (`0` disables) |
 | `KAIROS_FUTURE_HORIZON_DAYS` | `7` | Env form of `future_horizon_days` |
-| `CLAUDE_KIT_STATE_DIR` | `~/.claude/state/` | Where routing state file and tracker log live |
-| `CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS` | `14400` (4h) | How stale a transcript can be before fallback path gives up |
+| `CLAUDE_KIT_STATE_DIR` | `~/.claude/state/` | Where routing state file and tracker log live; when set, also the `time.sh` date markers |
+| `CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS` | `14400` (4h) | How old a transcript under another file name may be and still be searched for this session's id. A value that is not a whole number means the default |
 | `CLAUDE_KIT_LOG_ROTATE_BYTES` | `10485760` (10 MB) | When tracker log rotates |
 | `CLAUDE_KIT_LOG_KEEP_ROTATIONS` | `3` | How many rotated logs to keep before deletion |
 | `CLAUDE_TRAINING_CUTOFF` | `2026-01-01` (reported as assumed while unset) | Date staleness MCP measures elapsed days against; set it to the model's real training cutoff |
@@ -263,7 +268,7 @@ One file, read by every hook, MCP server and harness adapter: `~/.config/kairos/
 
 ## time.sh vs. custom Layer-1 sources
 
-The kit ships `hooks/time.sh` as the default Layer 1 (present-moment grounding) hook: emits a full timestamp on first prompt of a session, then date-on-change thereafter (deduplicated, low-token). If your environment already provides a per-prompt timestamp via a different hook (for instance, a sibling script that prepends `HH:MM:SS` to every prompt), substitute it in `settings.json` instead of `time.sh`. All downstream temporal hooks (`temporal-state.py`, `temporal-routing.py`) only need an accurate session-aware clock somewhere in the chain; they don't depend on time.sh specifically. Just don't run two timestamp emitters in parallel.
+The kit ships `hooks/time.sh` as the default Layer 1 (present-moment grounding) hook: emits a full timestamp on first prompt of a session, then date-on-change thereafter (deduplicated, low-token). The date last shown is kept per session in `kairos-time/` under `CLAUDE_KIT_STATE_DIR`, else `XDG_RUNTIME_DIR`, else `~/.claude/state`, in a directory only the user can write; if that directory is a symlink or belongs to someone else it is not used and the full timestamp is printed every time. If your environment already provides a per-prompt timestamp via a different hook (for instance, a sibling script that prepends `HH:MM:SS` to every prompt), substitute it in `settings.json` instead of `time.sh`. All downstream temporal hooks (`temporal-state.py`, `temporal-routing.py`) only need an accurate session-aware clock somewhere in the chain; they don't depend on time.sh specifically. Just don't run two timestamp emitters in parallel.
 
 ## Why
 

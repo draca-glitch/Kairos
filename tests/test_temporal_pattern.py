@@ -43,7 +43,8 @@ def pattern(tmp_path, monkeypatch):
     projects = tmp_path / "projects"
     projects.mkdir()
     monkeypatch.setenv("CLAUDE_PROJECTS_DIR", str(projects))
-    monkeypatch.setenv("KAIROS_CONFIG", str(tmp_path / "no-config.json"))
+    (tmp_path / "config.json").write_text("{}")
+    monkeypatch.setenv("KAIROS_CONFIG", str(tmp_path / "config.json"))
     monkeypatch.delenv("KAIROS_PATTERN_SOURCES", raising=False)
     spec = importlib.util.spec_from_file_location("temporal_pattern", SERVER)
     mod = importlib.util.module_from_spec(spec)

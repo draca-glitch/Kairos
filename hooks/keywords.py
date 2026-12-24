@@ -11,8 +11,10 @@ KEYWORD_TO_DOMAIN
     DOMAIN_HALF_LIFE there).
 
 R7_TRIGGER_KEYWORDS
-    Tuple of substrings that fire R7 in hooks/temporal-routing.py: if any
-    appear in the user's prompt, the routing hook suggests calling
+    Words and phrases that fire R7 in hooks/temporal-routing.py and the
+    [staleness] line in hooks/staleness-state.py, compiled by
+    trigger_regex() (whole words; R7_STEMS are word beginnings, R7_NOUNS
+    also match in the plural): if any appear in the user's prompt, the routing hook suggests calling
     temporal_staleness_audit-first. Curated more aggressively than
     KEYWORD_TO_DOMAIN: only topics where months-since-training-cutoff
     genuinely matters and where the model otherwise answers confidently
@@ -25,6 +27,8 @@ Why two lists, not one
     are ageless and would be noisy if they fired R7. A trigger set strictly
     smaller than the domain set keeps R7 high-signal.
 """
+
+import re
 
 
 KEYWORD_TO_DOMAIN: list[tuple[str, str]] = [
@@ -79,11 +83,32 @@ KEYWORD_TO_DOMAIN: list[tuple[str, str]] = [
 
 R7_TRIGGER_KEYWORDS: tuple[str, ...] = (
     "api", "library", "framework", "package", "sdk",
-    "cve", "vulnerability", "vulnerab",
+    "cve", "vulnerab",
     "pricing", "price", "cost",
     "model version", "latest version", "release notes",
     "deprecat", "breaking change", "new in", "as of",
 )
+
+R7_STEMS = frozenset({"vulnerab", "deprecat"})
+R7_NOUNS = frozenset({
+    "api", "library", "framework", "package", "sdk", "cve", "price", "cost",
+    "model version", "latest version", "breaking change",
+})
+
+
+def _trigger_pattern(keyword: str) -> str:
+    if keyword in R7_STEMS:
+        return re.escape(keyword) + "[a-z]+"
+    if keyword in R7_NOUNS:
+        if keyword.endswith("y"):
+            return re.escape(keyword[:-1]) + "(?:y|ies)"
+        return re.escape(keyword) + "s?"
+    return re.escape(keyword)
+
+
+def trigger_regex(keywords) -> re.Pattern:
+    """Matches lowercased text."""
+    return re.compile(r"\b(?:" + "|".join(_trigger_pattern(kw) for kw in keywords) + r")\b")
 
 
 R8_TRIGGER_KEYWORDS: tuple[str, ...] = (

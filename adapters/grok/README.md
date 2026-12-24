@@ -10,8 +10,8 @@ Bridges Grok CLI's UserPromptSubmit hook to the Kairos ambient injectors
    `phase=session-start`; worse, within the transcript-idle window the
    newest-mtime fallback could steal a CONCURRENT Claude session's transcript
    and report Claude's cadence as Grok's. The adapter selects the thread-ring
-   backend, and since v0.8.0 the mtime fallback itself requires a Claude
-   session identity (env or payload) before it fires.
+   backend, and since v0.15.3 the hooks never use a transcript that does not
+   carry the session's own id.
 2. **Thread identity**: Grok uses camelCase `sessionId` (and
    `GROK_SESSION_ID` in env); `resolve_thread_id()` and `time.sh` accept both
    since v0.8.0, and the adapter normalizes the bridged payload to
@@ -81,7 +81,9 @@ Same as the Codex adapter: `KAIROS_HOOKS_DIR`, `CLAUDE_KIT_STATE_DIR`,
 `KAIROS_RING_STALE_SECONDS`. DB paths and preferences come from
 `~/.config/kairos/config.json` (`memory_db`, `tasks_db`, `memory_namespace`,
 `private_areas`, `future_inject`, ...), read by the hooks themselves; env
-`KAIROS_*` overrides per knob. Grok's hook environment rarely carries
+`KAIROS_*` overrides per knob. A config that cannot be used (broken, a dangling
+symlink, a `KAIROS_CONFIG` naming a missing file) withholds tasks and memories
+instead of falling back to defaults. Grok's hook environment rarely carries
 `MNEMOS_NAMESPACE`, so if your Mnemos runs under a namespace other than
 `default`, set `memory_namespace` in the config file or the obligations line
 counts the wrong namespace. The `[obligations]` line the adapter
@@ -93,7 +95,7 @@ forwards carries counts and dates only, never a task title or area.
 - Next prompt ~2 min later: `cadence=active-collaboration | phase=continuing`
 - A concurrent Claude session's transcript is never inherited
 - Sessions are isolated (per-thread rings; `time.sh` date markers keyed by
-  thread id, not a shared "default")
+  thread id, not a shared "default", under `CLAUDE_KIT_STATE_DIR`)
 - Optional: include ring timestamps in temporal-pattern analytics with
   `KAIROS_PATTERN_SOURCES=transcripts,ring`
 

@@ -18,13 +18,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-# Idle cutoff for transcript-mtime fallback when CLAUDE_SESSION_ID is absent.
-# Defaults to 4h so the temporal pipeline survives ordinary work pauses
-# (lunch, meetings) without degrading silently to "session-start". Override
-# via env when running headless/long-idle sessions.
-TRANSCRIPT_MAX_IDLE_SECONDS = int(
-    os.environ.get("CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS", "14400")
-)
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+
+
+# How old a transcript under another file name may be and still be searched
+# for this session's id (see find_transcript). Defaults to 4h so an ordinary
+# work pause does not degrade to "session-start". Override via env when
+# running headless/long-idle sessions.
+TRANSCRIPT_MAX_IDLE_SECONDS = _env_int("CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS", 14400)
 
 # Fixed English tuple; strftime %a is locale-dependent and the injected line
 # must be stable for downstream parsing regardless of server locale.
@@ -44,11 +49,27 @@ _CONFIG_CACHE: dict | None = None
 _CONFIG_ERROR: str | None = None
 
 
+def _config_override() -> str:
+    return os.environ.get("KAIROS_CONFIG", "").strip()
+
+
 def config_path() -> Path:
-    override = os.environ.get("KAIROS_CONFIG", "").strip()
+    override = _config_override()
     if override:
         return Path(override).expanduser()
     return Path.home() / ".config" / "kairos" / "config.json"
+
+
+def _config_is_absent() -> bool:
+    """True only when nobody ever pointed at a config: KAIROS_CONFIG is unset
+    and neither the default path nor a directory above it is a symlink whose
+    target is gone (a config kept on a share that is not mounted)."""
+    if _config_override():
+        return False
+    path = config_path()
+    if os.path.lexists(path):
+        return False
+    return not any(p.is_symlink() and not p.exists() for p in path.parents)
 
 
 def reset_config_cache() -> None:
@@ -69,15 +90,17 @@ def load_config() -> dict:
                 _CONFIG_CACHE, _CONFIG_ERROR = {}, "not a JSON object"
         except FileNotFoundError:
             _CONFIG_CACHE = {}
+            if not _config_is_absent():
+                _CONFIG_ERROR = "FileNotFoundError"
         except Exception as e:
             _CONFIG_CACHE, _CONFIG_ERROR = {}, type(e).__name__
     return _CONFIG_CACHE
 
 
 def config_error() -> str | None:
-    """Why the config file could not be used, or None. A file that does not
-    exist is not an error; one that exists and cannot be read or parsed is,
-    and a caller that would fall back to a default for a privacy setting
+    """Why the config file could not be used, or None. No file at the default
+    path is not an error. A file that cannot be read or parsed is, and so is
+    a dangling symlink or a KAIROS_CONFIG that names a missing file; a caller that would fall back to a default for a privacy setting
     must not do so on top of it."""
     load_config()
     return _CONFIG_ERROR
@@ -161,19 +184,31 @@ def memory_namespace_check() -> dict | None:
     {"namespace", "path", "others": {name: active count}} for a namespace
     that is empty while other namespaces are not, which is what a renamed
     or never-configured namespace looks like. self:* namespaces are never
-    counted. Opens the store read-only and never creates it.
+    counted. Opens the store read-only, never creates it and leaves no
+    -wal/-shm files beside it.
     """
     import sqlite3
     from urllib.parse import quote
     namespace = memory_namespace()
     if namespace is None:
         return None
+    if config_error() and not os.environ.get("KAIROS_MEMORY_DB", "").strip():
+        return None
     try:
         path = memory_db_path().expanduser().resolve()
-        if not path.is_file() or path.stat().st_size == 0:
+        if not path.is_file():
             return None
-        conn = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=0.25)
-    except (OSError, sqlite3.Error):
+        with open(path, "rb") as f:
+            header = f.read(20)
+        if len(header) < 20 or not header.startswith(b"SQLite format 3\x00"):
+            return None
+        uri = f"file:{quote(str(path))}?mode=ro"
+        # A WAL store with no -wal file has no writer; without immutable,
+        # SQLite would create -wal and -shm just to read it.
+        if header[18] == 2 and header[19] == 2 and not Path(f"{path}-wal").exists():
+            uri += "&immutable=1"
+        conn = sqlite3.connect(uri, uri=True, timeout=0.25)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
         return None
     try:
         columns = {r[1] for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
@@ -227,7 +262,43 @@ def is_subagent_transcript(path: Path, root: Path | None = None) -> bool:
     return "subagents" in parts[:-1]
 
 
+# Bounds for the search by content in find_transcript, which runs on the
+# first prompt of every new session.
+FALLBACK_FILES = 20
+FALLBACK_TAIL_BYTES = 65536
+
+
+def _tail_belongs_to(path: Path, session_id: str) -> bool:
+    """True when the last event in the transcript that names a session names
+    this one."""
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - FALLBACK_TAIL_BYTES))
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("sessionId"):
+            return event["sessionId"] == session_id
+    return False
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def find_transcript(payload: dict | None = None) -> Path | None:
+    """This session's transcript, or None. None is the normal answer on the
+    first prompt of a session, whose file is not written yet, and callers
+    read it as session-start."""
     home = Path.home() / ".claude" / "projects"
     if not home.exists():
         return None
@@ -236,25 +307,24 @@ def find_transcript(payload: dict | None = None) -> Path | None:
         os.environ.get("CLAUDE_SESSION_ID", "").strip()
         or str((payload or {}).get("session_id") or "").strip()
     )
-    if session_id:
-        for jsonl in home.rglob(f"{session_id}.jsonl"):
-            if not is_subagent_transcript(jsonl, home):
-                return jsonl
-
-    # Newest-transcript mtime fallback, but ONLY when a Claude session
-    # identity was present (env or payload) and its file was simply not
-    # found (e.g. rotation). Without any session identity we are most
-    # likely a foreign harness (Grok, Codex without adapter) whose raw
-    # hooks would otherwise steal a concurrent Claude session's thread
-    # and report its cadence as our own; session-start is the honest
-    # answer there.
+    # Without a session identity we are most likely a foreign harness (Grok,
+    # Codex without adapter); no transcript here is known to be its own.
     if not session_id:
         return None
+    for jsonl in home.rglob(f"{session_id}.jsonl"):
+        if not is_subagent_transcript(jsonl, home):
+            return jsonl
 
-    candidates = sorted((p for p in home.rglob("*.jsonl") if not is_subagent_transcript(p, home)),
-                        key=lambda p: p.stat().st_mtime, reverse=True)
-    if candidates and time.time() - candidates[0].stat().st_mtime < TRANSCRIPT_MAX_IDLE_SECONDS:
-        return candidates[0]
+    # The file may have been renamed or rotated. Another file counts only if
+    # its own events carry this session id: being the newest proves nothing,
+    # and a new session would take over the cadence of a concurrent one.
+    cutoff = time.time() - TRANSCRIPT_MAX_IDLE_SECONDS
+    recent = [(m, p) for p in home.rglob("*.jsonl")
+              if not is_subagent_transcript(p, home) and (m := _mtime(p)) > cutoff]
+    recent.sort(key=lambda item: item[0], reverse=True)
+    for _, candidate in recent[:FALLBACK_FILES]:
+        if _tail_belongs_to(candidate, session_id):
+            return candidate
     return None
 
 

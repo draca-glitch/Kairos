@@ -27,16 +27,21 @@ SPEC = importlib.util.spec_from_file_location(
 
 
 _SAVED_CONFIG = None
+_CONFIG_DIR = None
 
 
 def setUpModule():
     # The caller's own ~/.config/kairos/config.json must not decide a test.
-    global _SAVED_CONFIG
+    global _SAVED_CONFIG, _CONFIG_DIR
     _SAVED_CONFIG = os.environ.get("KAIROS_CONFIG")
-    os.environ["KAIROS_CONFIG"] = "/nonexistent/kairos-config.json"
+    _CONFIG_DIR = tempfile.TemporaryDirectory()
+    config = Path(_CONFIG_DIR.name) / "config.json"
+    config.write_text("{}")
+    os.environ["KAIROS_CONFIG"] = str(config)
 
 
 def tearDownModule():
+    _CONFIG_DIR.cleanup()
     if _SAVED_CONFIG is None:
         os.environ.pop("KAIROS_CONFIG", None)
     else:

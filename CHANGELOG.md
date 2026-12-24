@@ -8,6 +8,26 @@ The kit is pre-1.0: minor bumps may include incompatible changes when the cost o
 
 Next probable: a controlled with-vs-without-Kairos benchmark on time-shaped reasoning tasks to upgrade the paper's "constitutive" claim from architectural assertion to measured outcome.
 
+## [0.15.3] - 2026-12-24 (fail closed, and only this session)
+
+Eleven findings from an audit of 0.15.2. Server versions bump to 1.3.1.
+
+### Changed
+- **A config that was pointed at and is not there is an error.** A dangling symlink (the file or a directory above it) and a `KAIROS_CONFIG` that names a missing file counted as "no config", so a config kept on an unmounted share stopped hiding what it was written to hide. Only a default path where nothing exists is "no config" now. **If you set `KAIROS_CONFIG` to a path that does not exist to mean "no config", unset it or point it at a file holding `{}`.**
+- **A new session no longer takes over another session's rhythm.** On the first prompt the session's transcript is not written yet, and the newest other transcript was used in its place: the state line said `continuing` or `very-rapid-fire`, the read-CLAUDE.md advisory was lost, and the adherence log recorded it. It is `session-start` now. Another file is used only when its own events carry this session's id.
+- **`time.sh` keeps its date markers out of `/tmp`.** They live in `kairos-time/` (mode 0700) under `CLAUDE_KIT_STATE_DIR`, else `XDG_RUNTIME_DIR`, else `~/.claude/state`, because another local user could create the `/tmp` directory first and plant a symlink for the hook to overwrite. A directory that is a symlink or belongs to someone else is refused, a marker is written without following symlinks, the session name is reduced to `[A-Za-z0-9._-]`, and the payload's session id is used when the environment has none. Markers older than a week are removed.
+- **Stored text in Layer 5 results is bounded.** Titles and previews are capped at 200 characters, areas and projects at 64, all on one line without control or invisible formatting characters; a result stays under 60,000 characters by leaving rows out (`truncated`, with `counts` still true), and an unknown-area error lists at most 50 areas. One long title could fill the context, and a newline in it could pose as a message. The tool descriptions say that titles are stored data, not instructions.
+- **`install.sh` names the files it replaced** because their content differed, which is what overwriting a local edit looks like.
+
+### Fixed
+- **Layer 5 opened up when its library was missing.** Without `temporal_lib` the server applied defaults over a config it could not read; it now withholds unless the environment names the settings. `CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS=4h`, one way to get there, no longer raises at import: a value that is not a whole number means the default.
+- **A broken config still read a memory store without a `namespace` column.** No memory content is read from any store then.
+- **`private_areas` or `private_projects` of the wrong type dropped the protection**, the built-in `private-*` included. Such a value now withholds the tasks or memories it was meant to limit; a blank one means the default.
+- **One bad database path discarded the other.** The two are resolved independently, a path that cannot be resolved is reported as `bad path`, and a broken config no longer leads to the conventional locations unless `KAIROS_TASKS_DB` / `KAIROS_MEMORY_DB` name them.
+- **The `[obligations]` hook matched forward keywords on the raw JSON.** An escaped `n\u00e4sta vecka` or a keyword after a newline was missed, and a `cwd` containing "planning" widened the line. It reads the decoded prompt now.
+- **The staleness stems never matched.** `deprecated`, `deprecation`, `vulnerable` and `vulnerabilities` now trigger, and so do the plurals of the listed nouns (`apis`, `libraries`, `breaking changes`). This also adds R7 records to the adherence log, so its trigger rate is not comparable across this version.
+- **`install.sh`** made every script in the target executable, not only its own, and aborted on a dangling symlink there. Its namespace check left `-wal` and `-shm` files beside a store in WAL mode.
+
 ## [0.15.2] - 2026-12-24 (a broken config hides, it does not show)
 
 The second half of 0.15.1, from the same review.

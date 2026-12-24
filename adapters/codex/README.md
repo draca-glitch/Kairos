@@ -49,11 +49,12 @@ e.g. `env KAIROS_TASKS_DB=/srv/tasks.db /usr/bin/python3 ...`.
 | Var | Default | Purpose |
 |---|---|---|
 | `KAIROS_HOOKS_DIR` | `~/.claude/hooks` | where the Kairos hook scripts live |
-| `CLAUDE_KIT_STATE_DIR` | `~/.claude/state` | kit state dir (rings live under `thread-rings/`) |
+| `CLAUDE_KIT_STATE_DIR` | `~/.claude/state` | kit state dir (rings live under `thread-rings/`, `time.sh` date markers under `kairos-time/`) |
 | `KAIROS_MEMORY_DB` | resolved by the hooks: config `memory_db`, then `MNEMOS_DB`, then the first existing of `~/work/db/memory.db`, `~/work/memory.db` (a store not moved yet) and `~/.mnemos/memory.db`, defaulting to `~/work/db/memory.db` | Mnemos db for the obligations line; set `memory_db` in `~/.config/kairos/config.json` |
 | `KAIROS_TASKS_DB` | config `tasks_db`, else `~/work/db/tasks.db` (or `~/work/tasks.db` if only that exists) | tasks db for the obligations line |
 | `KAIROS_MEMORY_NAMESPACE` | config `memory_namespace`, else `MNEMOS_NAMESPACE`, else `default` | the one Mnemos namespace the obligations line counts memories from; must match the namespace your Mnemos uses |
 | `KAIROS_PRIVATE_AREAS` | `private-*` | comma-separated globs of task areas never counted or shown |
+| `KAIROS_CONFIG` | `~/.config/kairos/config.json` | config file; when set it must exist. A config that cannot be used prints `[obligations] unavailable: could not read tasks (kairos config unreadable)` |
 | `KAIROS_RING_STALE_SECONDS` | 30 days | prune threshold for abandoned rings |
 
 The `[obligations]` line the adapter forwards carries counts and dates only, never a

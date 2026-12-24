@@ -41,7 +41,7 @@ def test_every_hook_and_server_is_installed_and_executable(installed):
 def test_each_installed_hook_runs_from_the_installed_layout(installed, hook):
     home, dst = installed
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith("KAIROS_") and not k.startswith("CLAUDE_KIT_")}
+           if k != "XDG_RUNTIME_DIR" and not k.startswith("KAIROS_") and not k.startswith("CLAUDE_KIT_")}
     env.update({
         "HOME": str(home), "USERPROFILE": str(home),
         "CLAUDE_KIT_STATE_DIR": str(home / "state"),

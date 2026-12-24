@@ -3,8 +3,7 @@
 Unit tests for cross-harness identity + transcript-theft guard (v0.8.0).
 
 Covers: camelCase sessionId resolution, per-harness env vars, the
-find_transcript rule that the newest-mtime fallback requires a Claude session
-identity, and the Grok adapter's payload normalization + injection envelope.
+find_transcript rule that another session's transcript is never returned, and the Grok adapter's payload normalization + injection envelope.
 
 Run:
   python3 -m unittest tests/test_harness_identity.py
@@ -105,7 +104,8 @@ class TestResolveThreadId(EnvIsolation):
 
 
 class TestTranscriptTheftGuard(EnvIsolation):
-    def _projects_with_recent_jsonl(self, home: Path, session_id: str = "some-claude-session"):
+    def _projects_with_recent_jsonl(self, home: Path, session_id: str = "some-claude-session",
+                                    event_session: str | None = None):
         projects = home / ".claude" / "projects" / "-home-x"
         projects.mkdir(parents=True)
         jsonl = projects / f"{session_id}.jsonl"
@@ -113,6 +113,7 @@ class TestTranscriptTheftGuard(EnvIsolation):
             "type": "user",
             "message": {"role": "user", "content": "hello"},
             "timestamp": "2026-08-18T06:00:00Z",
+            "sessionId": event_session or session_id,
         }) + "\n", encoding="utf-8")
         now = time.time()
         os.utime(jsonl, (now, now))
@@ -132,11 +133,18 @@ class TestTranscriptTheftGuard(EnvIsolation):
             found = find_transcript({"session_id": "sess-abc"})
             self.assertEqual(found, jsonl)
 
-    def test_identity_present_but_file_missing_uses_fallback(self):
-        """A genuine Claude session whose transcript rotated still gets the
-        newest-mtime fallback (pre-v0.8.0 behavior preserved)."""
+    def test_a_new_session_does_not_inherit_another_transcript(self):
         with fake_home() as home:
-            jsonl = self._projects_with_recent_jsonl(home, "other-session")
+            self._projects_with_recent_jsonl(home, "other-session")
+            self.assertIsNone(find_transcript({"session_id": "brand-new"}))
+            state = temporal_lib.compute_state({"session_id": "brand-new", "prompt": "hi"})
+            self.assertEqual(state["phase"], "session-start")
+            self.assertEqual(state["cadence"], "session-start")
+
+    def test_a_renamed_transcript_is_found_by_the_session_id_in_its_events(self):
+        with fake_home() as home:
+            jsonl = self._projects_with_recent_jsonl(home, "other-session",
+                                                     event_session="rotated-away")
             found = find_transcript({"session_id": "rotated-away"})
             self.assertEqual(found, jsonl)
 

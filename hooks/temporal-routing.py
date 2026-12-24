@@ -42,6 +42,7 @@ from temporal_lib import compute_state, is_task_notification, parse_payload, set
 from keywords import (
     R7_TRIGGER_KEYWORDS as STALENESS_TRIGGER_KEYWORDS,
     R8_TRIGGER_KEYWORDS as FUTURE_TRIGGER_KEYWORDS,
+    trigger_regex,
 )
 
 
@@ -75,9 +76,7 @@ SUGGEST_REASON_PREFIX = {
 # incorrectly fires on common substrings ("api" inside "rapid", "new in"
 # inside "knew in"); \b anchors require each keyword to appear as a free-
 # standing token or phrase.
-STALENESS_TRIGGER_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(kw) for kw in STALENESS_TRIGGER_KEYWORDS) + r")\b"
-)
+STALENESS_TRIGGER_RE = trigger_regex(STALENESS_TRIGGER_KEYWORDS)
 FUTURE_TRIGGER_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(kw) for kw in FUTURE_TRIGGER_KEYWORDS) + r")\b"
 )
