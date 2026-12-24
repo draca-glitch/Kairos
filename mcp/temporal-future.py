@@ -844,7 +844,7 @@ def protocol_supported(version):
 
 
 SERVER_NAME = "temporal-future"
-SERVER_VERSION = "1.3.1"
+SERVER_VERSION = "1.3.2"
 SERVER_INSTRUCTIONS = "Query future-dated obligations and commitments held in the Mnemos memory store and the task database."
 META_PROTOCOL = "io.modelcontextprotocol/protocolVersion"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"

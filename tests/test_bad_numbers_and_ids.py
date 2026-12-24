@@ -153,3 +153,13 @@ def test_tracker_keeps_the_configured_state_dir_beside_an_older_library(home, tm
                        text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "state" / "temporal-routing-log.jsonl").exists()
+
+
+def test_adapters_turn_a_non_string_session_id_into_text():
+    import importlib.util
+    for name in ("codex", "grok"):
+        spec = importlib.util.spec_from_file_location(
+            f"adapter_{name}", f"adapters/{name}/kairos-user-prompt.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.resolve_session_id({"session_id": 12345}) == "12345"

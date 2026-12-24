@@ -10,13 +10,15 @@ Next probable: a controlled with-vs-without-Kairos benchmark on time-shaped reas
 
 ## [0.15.4] - 2026-12-24 (bad numbers and odd session ids)
 
-Two defects noticed during the 0.15.3 fixes, and the same two classes looked for everywhere else. The MCP servers are unchanged and stay at 1.3.1.
+Two defects noticed during the 0.15.3 fixes, and the same two classes looked for everywhere else. The MCP servers are 1.3.2.
 
 ### Fixed
 - **A bad log setting stopped the tracker.** `CLAUDE_KIT_LOG_ROTATE_BYTES=10MB`, or any other value of it or `CLAUDE_KIT_LOG_KEEP_ROTATIONS` that is not a whole number, raised at import, and no tool call was logged. Such a value means the default now. The size is kept between 64 KB and 1 GB and the number of rotated logs between 1 and 100: a size of zero or less rotated on every call and soon left only the last few records.
 - **A session id was used as a file pattern.** `find_transcript` put it into a glob, so an id containing `*`, `?` or `[` matched the transcript of another session, `../` reached files outside `~/.claude/projects`, and an absolute path raised. The id is compared with the file names now.
 - **`ring_stale_seconds` of zero or less deleted the rings of live threads** each time another thread recorded a prompt, and a very large value raised after the ring was written. It is kept between one hour and ten years.
 - **A very large `CLAUDE_KIT_TRANSCRIPT_MAX_IDLE_SECONDS` broke the state line** of a new session. It is kept between zero and ten years.
+
+- **A session id that is not text no longer stops the Codex and Grok adapters**, and an empty `CLAUDE_PROJECTS_DIR` means the default directory in `temporal-pattern` instead of the working directory.
 
 ## [0.15.3] - 2026-12-24 (fail closed, and only this session)
 

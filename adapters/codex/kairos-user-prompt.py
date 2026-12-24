@@ -88,7 +88,7 @@ def extract_prompt(payload: dict, raw: str) -> str:
 
 
 def resolve_session_id(payload: dict) -> str:
-    return (
+    return str(
         payload.get("session_id")
         or payload.get("sessionId")
         or payload.get("thread_id")
@@ -125,7 +125,7 @@ def main() -> int:
     hooks_dir = Path(os.environ.get("KAIROS_HOOKS_DIR", str(Path.home() / ".claude" / "hooks")))
     session_id = resolve_session_id(payload)
     # Give time.sh (and anything else env-keyed) per-thread marker isolation.
-    os.environ.setdefault("KAIROS_THREAD_ID", session_id)
+    os.environ.setdefault("KAIROS_THREAD_ID", str(session_id))
     bridged = json.dumps({"session_id": session_id, "prompt": prompt})
 
     for name in HOOK_ORDER:

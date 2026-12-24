@@ -95,7 +95,7 @@ def extract_prompt(payload: dict, raw: str) -> str:
 
 
 def resolve_session_id(payload: dict) -> str:
-    return (
+    return str(
         payload.get("session_id")
         or payload.get("sessionId")
         or payload.get("thread_id")
@@ -108,7 +108,7 @@ def resolve_session_id(payload: dict) -> str:
 def apply_env_defaults(session_id: str) -> None:
     home = Path.home()
     os.environ.setdefault("KAIROS_HISTORY_BACKEND", "ring")
-    os.environ.setdefault("KAIROS_THREAD_ID", session_id)
+    os.environ.setdefault("KAIROS_THREAD_ID", str(session_id))
     os.environ.setdefault("CLAUDE_KIT_STATE_DIR", str(home / ".claude" / "state"))
     # DB paths are NOT defaulted here: the hooks resolve them through
     # temporal_lib (env, then ~/.config/kairos/config.json, then MNEMOS_DB,
