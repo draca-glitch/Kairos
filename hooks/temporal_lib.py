@@ -41,6 +41,7 @@ DOW = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 # the file does, and every harness adapter reads the same file.
 
 _CONFIG_CACHE: dict | None = None
+_CONFIG_ERROR: str | None = None
 
 
 def config_path() -> Path:
@@ -51,19 +52,35 @@ def config_path() -> Path:
 
 
 def reset_config_cache() -> None:
-    global _CONFIG_CACHE
+    global _CONFIG_CACHE, _CONFIG_ERROR
     _CONFIG_CACHE = None
+    _CONFIG_ERROR = None
 
 
 def load_config() -> dict:
-    global _CONFIG_CACHE
+    global _CONFIG_CACHE, _CONFIG_ERROR
     if _CONFIG_CACHE is None:
+        _CONFIG_ERROR = None
         try:
             data = json.loads(config_path().read_text(encoding="utf-8"))
-            _CONFIG_CACHE = data if isinstance(data, dict) else {}
-        except Exception:
+            if isinstance(data, dict):
+                _CONFIG_CACHE = data
+            else:
+                _CONFIG_CACHE, _CONFIG_ERROR = {}, "not a JSON object"
+        except FileNotFoundError:
             _CONFIG_CACHE = {}
+        except Exception as e:
+            _CONFIG_CACHE, _CONFIG_ERROR = {}, type(e).__name__
     return _CONFIG_CACHE
+
+
+def config_error() -> str | None:
+    """Why the config file could not be used, or None. A file that does not
+    exist is not an error; one that exists and cannot be read or parsed is,
+    and a caller that would fall back to a default for a privacy setting
+    must not do so on top of it."""
+    load_config()
+    return _CONFIG_ERROR
 
 
 def setting(name: str, default: str | None = None) -> str | None:
@@ -120,11 +137,15 @@ def memory_db_path() -> Path:
 DEFAULT_MEMORY_NAMESPACE = "default"
 
 
-def memory_namespace() -> str:
+def memory_namespace() -> str | None:
     """The one Mnemos namespace Layer 5 reads: KAIROS_MEMORY_NAMESPACE, config
-    `memory_namespace`, MNEMOS_NAMESPACE, else Mnemos's own default."""
+    `memory_namespace`, MNEMOS_NAMESPACE, else Mnemos's own default. None
+    when the config file exists and cannot be read: the namespace it names
+    is unknown then, and reading `default` in its place would be a guess."""
     ns = setting("memory_namespace") or os.environ.get("MNEMOS_NAMESPACE", "").strip()
-    return ns or DEFAULT_MEMORY_NAMESPACE
+    if ns:
+        return ns
+    return None if config_error() else DEFAULT_MEMORY_NAMESPACE
 
 
 def memory_namespace_check() -> dict | None:
@@ -141,6 +162,8 @@ def memory_namespace_check() -> dict | None:
     import sqlite3
     from urllib.parse import quote
     namespace = memory_namespace()
+    if namespace is None:
+        return None
     try:
         path = memory_db_path().expanduser().resolve()
         if not path.is_file() or path.stat().st_size == 0:

@@ -25,7 +25,8 @@ correct reads, which uses the writer's -wal/-shm files (SQLite creates the
 Privacy:
   - memories are read only from one namespace: KAIROS_MEMORY_NAMESPACE
     (config `memory_namespace`), else MNEMOS_NAMESPACE, else `default`,
-    the namespace Mnemos itself writes to when none is set. A store that
+    the namespace Mnemos itself writes to when none is set. A config file
+    that exists and cannot be read gives no fallback: nothing is read. A store that
     runs under another namespace needs the same name here. A self:*
     namespace is never read. A store without a namespace column is a single-namespace
     store and is read as it is.
@@ -152,9 +153,20 @@ def _private_matcher(name: str, default: str):
 DEFAULT_MEMORY_NAMESPACE = "default"
 
 
-def _memory_namespace() -> str:
+def _memory_namespace() -> str | None:
+    """None when no namespace is named and the config file that might name
+    one exists but cannot be read: `default` is a fallback for a missing
+    setting, never for an unreadable one."""
     ns = _setting("memory_namespace") or os.environ.get("MNEMOS_NAMESPACE", "").strip()
-    return ns or DEFAULT_MEMORY_NAMESPACE
+    if ns:
+        return ns
+    if _LIB is not None:
+        try:
+            if _LIB.config_error():
+                return None
+        except Exception:
+            return None
+    return DEFAULT_MEMORY_NAMESPACE
 
 
 def _resolve_dbs() -> tuple[Path, Path]:
@@ -429,9 +441,11 @@ def _query_expiring_memories(horizon_days: int) -> dict:
         if not columns:
             return _unavailable("memory", memory_db, "wrong schema")
         if "namespace" in columns:
-            if namespace.lower().startswith(SELF_NAMESPACE_PREFIX):
+            if namespace is None or namespace.lower().startswith(SELF_NAMESPACE_PREFIX):
+                why = ("the Kairos config file could not be read, so the namespace is unknown"
+                       if namespace is None else "self:* namespaces are never read")
                 return {"available": False, "withheld": True,
-                        "note": "memory content not read: self:* namespaces are never read"}
+                        "note": f"memory content not read: {why}"}
             live += " AND m.namespace = ?"
             scope_args.append(namespace)
             # An empty namespace beside populated ones is what a renamed or

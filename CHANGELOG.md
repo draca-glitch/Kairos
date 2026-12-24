@@ -8,6 +8,15 @@ The kit is pre-1.0: minor bumps may include incompatible changes when the cost o
 
 Next probable: a controlled with-vs-without-Kairos benchmark on time-shaped reasoning tasks to upgrade the paper's "constitutive" claim from architectural assertion to measured outcome.
 
+## [0.15.1] - 2026-12-24 (a broken config is not "no config")
+
+Two findings from a security review of 0.15.0.
+
+### Fixed
+- **The `default` fallback failed open on an unreadable config.** A config file that exists but cannot be read or parsed counted as "nothing configured", so a store whose namespace was named in that file would have been read as `default` in its place. `temporal_lib.config_error()` now tells a missing file (no error) from a broken one, and with a broken one and no namespace in the environment no memory content is read (`withheld: true`, with a note). The installer's namespace check stays silent in that case.
+- **The installer's namespace check could import a planted module.** It ran `python3 -` with the hooks directory first on `sys.path`. It now runs `python3 -I` and loads `temporal_lib.py` by file path, so neither the working directory, `PYTHONPATH` nor the hooks directory shadows the standard library.
+- Docs: the Codex and Grok adapter READMEs and the config template still said that no namespace means no memories are read.
+
 ## [0.15.0] - 2026-12-24 (Layer 5 follows Mnemos's default namespace)
 
 Found while bringing a second machine up on 0.14.3: a stock Mnemos beside a

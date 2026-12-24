@@ -82,8 +82,9 @@ Same as the Codex adapter: `KAIROS_HOOKS_DIR`, `CLAUDE_KIT_STATE_DIR`,
 `~/.config/kairos/config.json` (`memory_db`, `tasks_db`, `memory_namespace`,
 `private_areas`, `future_inject`, ...), read by the hooks themselves; env
 `KAIROS_*` overrides per knob. Grok's hook environment rarely carries
-`MNEMOS_NAMESPACE`, so set `memory_namespace` in the config file or the
-obligations line counts no memories. The `[obligations]` line the adapter
+`MNEMOS_NAMESPACE`, so if your Mnemos runs under a namespace other than
+`default`, set `memory_namespace` in the config file or the obligations line
+counts the wrong namespace. The `[obligations]` line the adapter
 forwards carries counts and dates only, never a task title or area.
 
 ## Expected behavior

@@ -153,3 +153,58 @@ def test_install_survives_a_store_it_cannot_read(tmp_path):
     result = _install(tmp_path, {"KAIROS_MEMORY_DB": str(db)})
     assert result.returncode == 0, result.stderr
     assert "NOTE" not in result.stdout
+
+
+# --- 0.15.1: a config file that cannot be read gives no fallback ---
+
+def test_a_broken_config_gives_no_default_namespace(env, monkeypatch):
+    broken = env / "config.json"
+    broken.write_text("{ not json")
+    monkeypatch.setenv("KAIROS_CONFIG", str(broken))
+    temporal_lib.reset_config_cache()
+    assert temporal_lib.config_error()
+    assert temporal_lib.memory_namespace() is None
+    _store(env / "memory.db", [("alice", "active")])
+    assert temporal_lib.memory_namespace_check() is None
+    result = _server().tool_temporal_future_query({"horizon_days": 7})
+    mems = result["expiring_memories"]
+    assert mems["withheld"] and not mems["available"] and "expiring" not in mems
+    assert any("config file could not be read" in h for h in result["highlights"])
+
+
+def test_a_config_that_is_not_an_object_is_broken_too(env, monkeypatch):
+    odd = env / "config.json"
+    odd.write_text('["default"]')
+    monkeypatch.setenv("KAIROS_CONFIG", str(odd))
+    temporal_lib.reset_config_cache()
+    assert temporal_lib.memory_namespace() is None
+
+
+def test_an_environment_namespace_still_wins_over_a_broken_config(env, monkeypatch):
+    broken = env / "config.json"
+    broken.write_text("{ not json")
+    monkeypatch.setenv("KAIROS_CONFIG", str(broken))
+    monkeypatch.setenv("KAIROS_MEMORY_NAMESPACE", "alice")
+    temporal_lib.reset_config_cache()
+    assert temporal_lib.memory_namespace() == "alice"
+
+
+def test_a_missing_config_is_not_an_error(env):
+    assert temporal_lib.config_error() is None
+    assert temporal_lib.memory_namespace() == "default"
+
+
+def test_install_does_not_import_a_module_planted_beside_it(tmp_path):
+    work = tmp_path / "cwd"
+    work.mkdir()
+    (work / "sqlite3.py").write_text("raise SystemExit('planted module ran')\n")
+    db = tmp_path / "memory.db"
+    _store(db, [("alice", "active")])
+    environ = {k: v for k, v in os.environ.items() if k not in KEYS}
+    environ.update(HOME=str(tmp_path), KAIROS_CONFIG=str(tmp_path / "no-config.json"),
+                   KAIROS_MEMORY_DB=str(db), PYTHONPATH=str(work))
+    result = subprocess.run([str(ROOT / "install.sh"), str(tmp_path / ".claude")],
+                            capture_output=True, text=True, timeout=60, env=environ, cwd=work)
+    assert result.returncode == 0, result.stderr
+    assert "planted" not in result.stdout + result.stderr
+    assert "alice (1)" in result.stdout

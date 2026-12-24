@@ -34,11 +34,15 @@ echo "kairos: installed $hooks hooks and $servers MCP servers into $dst"
 echo "kairos: register them from templates/settings.json; preferences go in ~/.config/kairos/config.json"
 
 if command -v python3 >/dev/null 2>&1; then
-    python3 - "$dst/hooks" <<'PY' || true
+    # -I and a load by file path: neither the working directory nor PYTHONPATH
+    # nor the hooks directory can put a module in front of the standard library.
+    python3 -I - "$dst/hooks/temporal_lib.py" <<'PY' || true
+import importlib.util
 import sys
-sys.path.insert(0, sys.argv[1])
 try:
-    import temporal_lib
+    spec = importlib.util.spec_from_file_location("temporal_lib", sys.argv[1])
+    temporal_lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(temporal_lib)
     found = temporal_lib.memory_namespace_check()
 except Exception:
     found = None
