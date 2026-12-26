@@ -1,6 +1,6 @@
 # Kairos
 
-**Author:** [Mikael Wedlund](https://eastblue.se/mikael-wedlund) (`draca-glitch`)
+**Author:** [Mikael Wedlund](https://draca.com/mikael-wedlund) (`draca-glitch`)
 
 > *kairos* (καιρός): the meaning-bearing moment, as distinct from *chronos* (Χρόνος), measured time. This kit is about the former: not "what does the clock say" but "what does the time *mean* for this turn".
 
