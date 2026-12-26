@@ -8,6 +8,16 @@ The kit is pre-1.0: minor bumps may include incompatible changes when the cost o
 
 Next probable: a controlled with-vs-without-Kairos benchmark on time-shaped reasoning tasks to upgrade the paper's "constitutive" claim from architectural assertion to measured outcome.
 
+## [0.15.5] - 2026-12-27 (time.sh without jq)
+
+Found on Windows, where stock Git Bash has no `jq`.
+
+### Fixed
+- **`hooks/time.sh` lost two things when `jq` was missing, and said nothing.** Both lookups came back empty: a background task notification got a timestamp like a real prompt, and the session id in the payload was never read, so every session without a session variable shared the `default` date marker and a new session could start without the full date. The hook now checks for `jq` once. Without it, the notification envelope is looked for in the whole payload and the session id is read with a bash pattern; an id quoted inside the prompt is not taken, because its quotes arrive escaped. With `jq` nothing changes.
+
+### Notes
+- `jq` is optional from here on. The one difference without it: a payload that carries `<task-notification>` in a field other than the prompt is also treated as a notification.
+
 ## [0.15.4] - 2026-12-24 (bad numbers and odd session ids)
 
 Two defects noticed during the 0.15.3 fixes, and the same two classes looked for everywhere else. Server versions bump to 1.3.2.

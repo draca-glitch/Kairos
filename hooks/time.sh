@@ -18,8 +18,13 @@
 #
 # Detection signature: .prompt field contains the <task-notification> XML
 # envelope the harness uses for automated events. Falls back to printing
-# the timestamp on any jq failure (missing field, not-JSON input, jq
-# absent), since silent skip is worse than spurious output.
+# the timestamp on any jq failure (missing field, not-JSON input), since
+# silent skip is worse than spurious output.
+#
+# jq is optional (stock Git Bash on Windows has none). Without it the
+# envelope is looked for in the whole payload, not only in .prompt, and the
+# session id is read with a bash pattern that an id quoted inside the prompt
+# cannot satisfy, because its quotes arrive escaped.
 #
 # Marker file: <dir>/kairos-time/<session>.last-date, one per session, where
 # <dir> is $CLAUDE_KIT_STATE_DIR, else $XDG_RUNTIME_DIR, else ~/.claude/state.
@@ -38,7 +43,13 @@
 #   }]
 
 PAYLOAD=$(cat)
-PROMPT_TEXT=$(echo "$PAYLOAD" | jq -r '.prompt // empty' 2>/dev/null)
+if command -v jq >/dev/null 2>&1; then
+    HAVE_JQ=1
+    PROMPT_TEXT=$(echo "$PAYLOAD" | jq -r '.prompt // empty' 2>/dev/null)
+else
+    HAVE_JQ=""
+    PROMPT_TEXT=$PAYLOAD
+fi
 
 case "$PROMPT_TEXT" in
     *"<task-notification>"*) exit 0 ;;
@@ -51,7 +62,12 @@ esac
 # own session id comes last, for a harness that sets none of them.
 SESSION="${CLAUDE_SESSION_ID:-${KAIROS_THREAD_ID:-${GROK_SESSION_ID:-${CODEX_THREAD_ID:-}}}}"
 if [ -z "$SESSION" ]; then
-    SESSION=$(echo "$PAYLOAD" | jq -r '[.session_id, .sessionId] | map(strings | select(. != "")) | .[0] // empty' 2>/dev/null)
+    if [ -n "$HAVE_JQ" ]; then
+        SESSION=$(echo "$PAYLOAD" | jq -r '[.session_id, .sessionId] | map(strings | select(. != "")) | .[0] // empty' 2>/dev/null)
+    else
+        SESSION_RE='"session_?[iI]d"[[:space:]]*:[[:space:]]*"([^"\\]+)"'
+        [[ $PAYLOAD =~ $SESSION_RE ]] && SESSION=${BASH_REMATCH[1]}
+    fi
 fi
 SESSION=$(printf '%s' "$SESSION" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | sed 's/^\.*//' | cut -c1-128)
 SESSION="${SESSION:-default}"
